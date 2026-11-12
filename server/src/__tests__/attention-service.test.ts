@@ -771,6 +771,15 @@ describeEmbeddedPostgres("attention service", () => {
       agentName: "Broken Agent",
       failureReasonExcerpt: "adapter config missing",
     });
+    // PAP-749 Rule 7: cards offer only actions they can complete; hiding a
+    // card is the Close… menu, and withdraw only where a request exists.
+    const verbIds = (kind: string) => feed.items.find((item) => item.sourceKind === kind)?.decisionVerbs.map((verb) => verb.id);
+    expect(verbIds("failed_run")).toEqual(["retry", "inspect"]);
+    expect(verbIds("recovery_action")).toEqual(["open_recovery"]);
+    expect(verbIds("agent_error_alert")).toEqual(["inspect"]);
+    expect(verbIds("budget_alert")).toEqual(["raise_budget_and_resume", "keep_paused"]);
+    expect(feed.items.find((item) => item.sourceKind === "budget_alert")?.closeModes).toEqual(["archive", "snooze"]);
+    expect(feed.items.find((item) => item.sourceKind === "issue_thread_interaction")?.closeModes).toEqual(["withdraw", "archive", "snooze"]);
   });
 
   it("returns addressed interactions to board attention after addressee pause or termination", async () => {
@@ -2015,6 +2024,7 @@ describeEmbeddedPostgres("attention service", () => {
       type: "request_board_approval",
       status: "pending",
       payload: { title: "Approve rollout" },
+      requestedByUserId: "dotta-user",
     });
     await db.insert(issueApprovals).values([
       { companyId, issueId: secondIssueId, approvalId },
@@ -2026,6 +2036,10 @@ describeEmbeddedPostgres("attention service", () => {
 
     expect(approvalItems).toHaveLength(1);
     expect(approvalItems[0]?.subject.metadata?.issueId).toBe(firstIssueId);
+    // A person who asked is the requester; their name comes from the directory (PAP-775, UI2).
+    expect(approvalItems[0]?.requester).toEqual({ kind: "user", id: "dotta-user", name: null });
+    // A board approval is approved on the card like any other approval (PAP-775).
+    expect(approvalItems[0]?.inlineResolvable).toBe(true);
   });
 
   it("hides snoozed attention rows until snoozedUntil passes, then returns them unconditionally", async () => {
@@ -2170,19 +2184,13 @@ describeEmbeddedPostgres("attention service", () => {
       sort: "decide",
       limit: 20,
     });
-    // Desk badge = distinct items surfaced today OR with a due decide-by
-    // Everything here was seeded ~now, so every visible row
-    // counts; the whole page fits under limit:20 so items == rankedItems.
-    const startOfUtcDay = Date.UTC(
-      new Date(now).getUTCFullYear(),
-      new Date(now).getUTCMonth(),
-      new Date(now).getUTCDate(),
-    );
+    // The badge is this person's "For you" count (PAP-749 Rule 5), with no day
+    // boundary; the whole page fits under limit:20 so items == rankedItems.
     const expectedBadge = feed.items.filter(
-      (item) => new Date(item.createdAt).getTime() >= startOfUtcDay || item.decideBy === "today",
+      (item) => item.audience.kind === "user" && item.audience.userId === "board-user",
     ).length;
-    expect(expectedBadge).toBeGreaterThanOrEqual(2);
     expect(feed.deskBadgeCount).toBe(expectedBadge);
+    expect(feed.viewCounts.mine).toBe(expectedBadge);
     expect(feed.items.some((item) => item.subject.id === snoozedId)).toBe(false);
     expect(feed.items.slice(0, 3).map((item) => item.subject.id)).toEqual([
       expiringSoonId,
@@ -2199,6 +2207,8 @@ describeEmbeddedPostgres("attention service", () => {
       expiresAt: decisionValues[0]!.expiresAt.toISOString(),
       ruleKey: "release.soon",
       originAgentName: "Worker",
+      // Who is asking (PAP-775, UI2).
+      requester: { kind: "agent", id: workerId, name: "Worker" },
       queues: [{ key: "urgent-releases", title: "Urgent releases" }],
       decideBy: "today",
       decideByAttribution: {
@@ -2215,7 +2225,8 @@ describeEmbeddedPostgres("attention service", () => {
       sort: "decide",
       limit: 1,
     });
-    expect(firstPage).toMatchObject({ totalCount: 2, deskBadgeCount: 2 });
+    // A queue filter narrows the page, never the shared badge.
+    expect(firstPage).toMatchObject({ totalCount: 2, deskBadgeCount: feed.deskBadgeCount, viewCounts: feed.viewCounts });
     expect(firstPage.items.map((item) => item.subject.id)).toEqual([expiringSoonId]);
     expect(firstPage.nextCursor).toBeTruthy();
     const secondPage = await attentionService(db).list(companyId, {
@@ -2314,6 +2325,7 @@ describeEmbeddedPostgres("attention service", () => {
     expect(summary).toEqual({
       companyId, generatedAt: expect.any(String), totalCount: internalSnapshot.totalCount,
       deskBadgeCount: internalSnapshot.deskBadgeCount, countsBySourceKind: internalSnapshot.countsBySourceKind,
+      viewCounts: internalSnapshot.viewCounts,
     });
     expect(JSON.stringify(summary).length).toBeLessThan(JSON.stringify(internalSnapshot).length / 10);
 
