@@ -616,6 +616,7 @@ const MIGRATIONS_WITH_TOP_LEVEL_STATEMENTS = new Set([
   "0447_legacy_controller_process.sql",
   "0450_petite_frightful_four.sql",
   "0457_zippy_photon.sql",
+  "0458_normal_riptide.sql",
 
 
   "0384_funny_adam_warlock.sql",

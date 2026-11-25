@@ -3193,6 +3193,13 @@
       "when": 1794185822322,
       "tag": "0457_zippy_photon",
       "breakpoints": true
+    },
+    {
+      "idx": 458,
+      "version": "7",
+      "when": 1794185823322,
+      "tag": "0458_normal_riptide",
+      "breakpoints": true
     }
   ]
 }
