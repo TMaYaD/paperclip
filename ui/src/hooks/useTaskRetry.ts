@@ -6,6 +6,15 @@ import { issuesApi } from "../api/issues";
 import { queryKeys } from "../lib/queryKeys";
 import { createUuid } from "../lib/uuid";
 
+type RetryResult = Awaited<ReturnType<typeof issuesApi.retryTask>>;
+
+export const STALE_TASK_RETRY_MESSAGE = "This attempt was already replaced, so Retry did not start new work. The task now shows its current state.";
+
+/** Why a Retry click did not start new work, or null when it did. */
+export function taskRetryNotStartedReason(result: RetryResult): string | null {
+  return result.accepted ? null : STALE_TASK_RETRY_MESSAGE;
+}
+
 type RetryRequest = { issueId: string; identifier?: string | null; idempotencyKey: string; observedRunId: string | null };
 
 export function useTaskRetry(issue: Issue | undefined) {

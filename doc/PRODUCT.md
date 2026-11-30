@@ -450,6 +450,35 @@ Coordinator navigation uses **Chat**, **Tasks**, and **Inbox**. Inbox uses the
 inbox icon and keeps the existing decision feed, its count, and decision history
 at `/decisions`. The previous Inbox destination under More is removed.
 
+Inbox opens to **Needs you** with **Assigned to you** selected. Its badge counts
+personal actions. **Waiting** shows scheduled provider retries and personal
+snoozes. A provider limit with a known account and reset appears once per
+recipient, with the affected tasks, agents and run logs inside. When the account or
+reported reset is unknown, each task’s linked retry attempts share one card.
+Automatic retries update its attempt count and preserve a personal archive.
+A collapsible group brings these task cards together. Each card shows its own
+retry state and distinguishes a scheduled recheck from a reported reset. Exhausted retries
+return to Needs you when someone must act. Resumed or closed tasks leave the
+group. **History** includes decision receipts and failed or
+provider-held runs on accessible tasks. Open a card’s ellipsis menu to choose
+**Archive for me**. The confirmation offers **Undo**. Archiving a provider episode covers later failures in the same
+window until the required action changes. Personal archive leaves approvals pending.
+The assignee filter can show all accessible
+assignees, a particular person, ownerless requests, or company alerts. Cards for
+someone else prepend that person's name to the action label; your own cards omit
+your name. Routing validates who may reassign a request and whether its recipient
+may answer it.
+
+Decision, problem, and update cards use the compact Paper design. Each type keeps
+its own context and supported actions, with the primary action at the right of
+the footer. Plans, documents, attachments, and approval details open in sidebar
+tabs and highlight their source card. Confirmation and approval revision drafts
+and pending submissions synchronize across review views. Other requests keep one
+editable form on the inbox card while their supporting artifact is open, so a
+second form cannot submit an older answer. Claim, transfer,
+personal archive/snooze, withdrawal, receipts, and personal history retain their
+multiplayer behavior and update open views through live events.
+
 Tasks defaults to **All tasks**, with a saved view per person and company. Mine uses
 the previous Inbox's personal participation rules, mixed attention items,
 read/unread title weights, keyboard shortcuts, archive and undo, mobile

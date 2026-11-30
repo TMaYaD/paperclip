@@ -1,4 +1,6 @@
-import { useQuery } from "@tanstack/react-query";
+import { useEffect } from "react";
+import { queryKeys } from "@/lib/queryKeys";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { attentionApi } from "@/api/attention";
 import { coordinatorAttentionQueryKey, coordinatorAttentionSummaryQueryKey, coordinatorAttentionTasksQueryKey } from "@/lib/coordinator-attention";
 import { useLocation } from "@/lib/router";
@@ -18,8 +20,24 @@ export function useCoordinatorAttentionCount(companyId: string | null | undefine
   // These are three projections of the same company/person count. Keep the
   // newest known count during route changes, including an explicit fresh zero.
   // Server generation time wins over a delayed older response arriving later.
+  const queryClient = useQueryClient();
   const snapshots = feedPage ? [attention, tasks, summary] : taskPage ? [tasks, attention, summary] : [summary, attention, tasks];
-  return snapshots.filter(snapshot => snapshot.data !== undefined)
+  const latest = snapshots.filter(snapshot => snapshot.data !== undefined)
     .sort((a, b) => ((Date.parse(b.data?.generatedAt ?? "") || 0) - (Date.parse(a.data?.generatedAt ?? "") || 0))
-      || b.dataUpdatedAt - a.dataUpdatedAt)[0]?.data?.totalCount ?? 0;
+      || b.dataUpdatedAt - a.dataUpdatedAt)[0]?.data;
+  const nextSnoozeAt = latest?.nextSnoozeAt;
+  useEffect(() => {
+    if (!enabled || !companyId || !nextSnoozeAt) return;
+    // One deadline per viewer. A hidden tab catches up on focus.
+    const due = Date.parse(nextSnoozeAt);
+    let timer: number;
+    const schedule = () => {
+      const remaining = due - Date.now();
+      if (remaining <= 0) void queryClient.invalidateQueries({ queryKey: queryKeys.attention(companyId) });
+      else timer = window.setTimeout(schedule, Math.min(remaining, 2_147_483_647));
+    };
+    schedule();
+    return () => window.clearTimeout(timer);
+  }, [enabled, companyId, nextSnoozeAt, queryClient]);
+  return latest?.totalCount ?? 0;
 }

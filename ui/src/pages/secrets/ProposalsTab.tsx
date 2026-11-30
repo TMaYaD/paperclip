@@ -188,7 +188,7 @@ export function ProposalsTab({
 
   if (sorted.length === 0) {
     return (
-      <EmptyState
+      <EmptyState placement="upper"
         icon={Inbox}
         title="No pending proposals"
         message="When an agent proposes a secret or an access binding, it shows up here for review."
