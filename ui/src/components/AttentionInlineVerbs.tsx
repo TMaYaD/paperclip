@@ -8,6 +8,7 @@ import { issuesApi } from "../api/issues";
 import { useOptionalToastActions } from "../context/ToastContext";
 import { invalidateAttentionRecordViews } from "../lib/attention-record-views";
 import { taskRetryNotStartedReason } from "../hooks/useTaskRetry";
+import { createUuid } from "../lib/uuid";
 import { queryKeys } from "../lib/queryKeys";
 import { cn, formatCents } from "../lib/utils";
 import { DecisionCardFooter } from "./DecisionCardFooter";
@@ -77,7 +78,7 @@ export function FailedRunActions({
   const [retryNotice, setRetryNotice] = useState<string | null>(null);
   const retry = useMutation({
     mutationFn: () => {
-      idempotencyKey.current ??= crypto.randomUUID();
+      idempotencyKey.current ??= createUuid();
       return issuesApi.retryTask(issueId!, { idempotencyKey: idempotencyKey.current, observedRunId: item.subject.id });
     },
     onMutate: () => setRetryNotice(null),
