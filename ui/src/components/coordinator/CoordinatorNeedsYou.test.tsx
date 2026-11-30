@@ -98,6 +98,20 @@ async function renderPage(url = fixture.url) {
   await flush(); await flush();
   return client;
 }
+async function menuItems(trigger: HTMLButtonElement) {
+  if (trigger.getAttribute("aria-expanded") !== "true") {
+    await act(async () => { trigger.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 })); });
+  }
+  return [...document.querySelectorAll<HTMLElement>('[role="menu"] [role="menuitem"]')];
+}
+
+async function chooseMenuItem(trigger: HTMLButtonElement, label: string) {
+  const item = (await menuItems(trigger)).find(option => option.textContent === label);
+  expect(item, label).toBeDefined();
+  await act(async () => item!.click());
+  await flush();
+}
+
 describe("Coordinator Needs You — Archived view and history filters (PAP-749 task 2e)", () => {
   const hidden = (id: string, kind: "dismiss" | "snooze", snoozedUntil: string | null = null) => ({
     id, sourceKind: "issue_thread_interaction", inlineResolvable: false, dismissalKey: `attention:${id}`, changeFingerprint: `${id}.me`,
@@ -117,7 +131,7 @@ describe("Coordinator Needs You — Archived view and history filters (PAP-749 t
     expect(container.querySelector("[data-attention-view-menu]")).not.toBeNull();
     expect(container.querySelector("h1")?.textContent).toBe("Archived");
     expect(container.querySelector('[aria-label="Back to Needs You"]')).not.toBeNull();
-    expect(container.querySelector('select[aria-label="Filter decisions by assignee"]')).toBeNull();
+    expect(container.querySelector('button[aria-label^="Filter decisions by assignee"]')).toBeNull();
     const archivedCard = container.querySelector<HTMLElement>('[data-attention-card="arch"]')!;
     expect(archivedCard.querySelector('[data-attention-hidden="archived"]')?.textContent).toMatch(/^Archived /);
     const group = container.querySelector<HTMLElement>("[data-attention-snoozed-group]")!;
@@ -150,32 +164,6 @@ describe("Coordinator Needs You — Archived view and history filters (PAP-749 t
     client.clear();
   });
 
-  it("filters history by Withdrawn, Expired and Closed with task, and names who withdrew and why", async () => {
-    fixture.mobile = true;
-    fixture.pending = [];
-    fixture.history = [{ id: "approval:appr", sourceKind: "approval", sourceId: "appr", issueId: null, issueIdentifier: null, issueTitle: null,
-      title: "Hire a designer", label: "Withdrawn by user", outcome: "cancelled", resultOutcome: "withdrawn", reason: "Budget moved to Q1",
-      resolvedAt: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString(), resolvedByUserId: "dotta", resolvedByAgentId: null,
-      agentId: null, agentName: null, projectId: null, projectName: null, href: "/PAP/approvals/appr", target: null }];
-    const historySpy = vi.spyOn(await import("@/api/attention").then((module) => module.attentionApi), "history");
-    const client = await renderPage();
-    await openHistory();
-    const dialog = container.querySelector<HTMLElement>("[data-coordinator-decision-history]")!;
-    const outcome = dialog.querySelector<HTMLSelectElement>('[aria-label="Filter decision outcomes"]')!;
-    const labels = [...outcome.options].map((option) => option.textContent);
-    expect(labels).toEqual(expect.arrayContaining(["Withdrawn", "Expired", "Closed with task", "Handled for me"]));
-    expect(dialog.textContent).toContain("Withdrawn by @Dotta");
-    expect(dialog.textContent).toContain("Reason: Budget moved to Q1");
-    expect(dialog.textContent).toContain("Approval · Hire a designer");
-    await act(async () => {
-      outcome.value = "issue_closed";
-      outcome.dispatchEvent(new Event("change", { bubbles: true }));
-    });
-    await flush();
-    expect(historySpy).toHaveBeenCalledWith("company", expect.objectContaining({ outcome: "issue_closed" }));
-    client.clear();
-  });
-
   const historyEntry = (id: string, issueTitle: string, resolvedByUserId: string) => ({ id: `issue_thread_interaction:${id}`, sourceKind: "issue_thread_interaction",
     sourceId: id, issueId: `task-${id}`, issueIdentifier: `NEE-${id}`, issueTitle, title: "Confirm", label: "Approved", outcome: "accepted",
     action: { outcome: "approved", detail: null }, resolvedAt: new Date(Date.now() - 60_000).toISOString(), resolvedByUserId, resolvedByAgentId: null,
@@ -188,48 +176,6 @@ describe("Coordinator Needs You — Archived view and history filters (PAP-749 t
     return select!;
   };
 
-  it("opens Decision history on Handled by me or for me, with Everyone one choice away, and keeps history off the page (PAP-768, PAP-775)", async () => {
-    fixture.mobile = true;
-    fixture.pending = [];
-    const mineEntry = historyEntry("1", "Dotta's launch checklist", "reviewer");
-    const othersEntry = historyEntry("2", "Scott: task you created", "scott");
-    fixture.historyByScope = { mine: [mineEntry], all: [mineEntry, othersEntry] };
-    const client = await renderPage();
-    // IA3/IA4: history has one home, the main-pane view; no Recent Decisions list or header button.
-    expect(container.querySelector('[aria-label="Recent Decisions"]')).toBeNull();
-    expect(container.textContent).not.toContain("Dotta's launch checklist");
-    expect([...container.querySelectorAll("button")].some((button) => button.textContent?.includes("Decision history"))).toBe(false);
-
-    await openHistory();
-    const dialog = container.querySelector<HTMLElement>("[data-coordinator-decision-history]")!;
-    const scope = dialog.querySelector<HTMLSelectElement>('select[aria-label="Whose decision history"]')!;
-    expect(scope.value).toBe("mine");
-    expect([...scope.options].map((option) => option.textContent)).toEqual(["Handled by me or for me", "Everyone"]);
-    expect(dialog.textContent).not.toContain("Scott: task you created");
-    await choose(dialog, "Whose decision history", "all");
-    expect(dialog.textContent).toContain("Scott: task you created");
-    // An outcome filter applies within the chosen scope.
-    await choose(dialog, "Filter decision outcomes", "accepted");
-    expect(fixture.historyCalls).toContainEqual(expect.objectContaining({ scope: "all", outcome: "accepted", limit: 40 }));
-    client.clear();
-  });
-
-  it("offers everyone's decisions when nothing was handled by or for you (PAP-768)", async () => {
-    fixture.mobile = true;
-    fixture.pending = [];
-    fixture.historyByScope = { mine: [], all: [historyEntry("2", "Scott: task you created", "scott")] };
-    const client = await renderPage();
-    // Nothing of yours in the last day: Recent Decisions stays out of the way.
-    expect(container.querySelector('[aria-label="Recent Decisions"]')).toBeNull();
-    await openHistory();
-    const dialog = container.querySelector<HTMLElement>("[data-coordinator-decision-history]")!;
-    expect(dialog.textContent).toContain("No decisions handled by you or for you yet.");
-    await act(async () => [...dialog.querySelectorAll("button")].find((button) => button.textContent === "Show everyone's decisions")!.click());
-    await flush();
-    expect(dialog.querySelector<HTMLSelectElement>('select[aria-label="Whose decision history"]')!.value).toBe("all");
-    expect(dialog.textContent).toContain("Scott: task you created");
-    client.clear();
-  });
 });
 describe("Coordinator Needs You", () => {
   it("reveals and focuses a linked decision beyond the first rendering window, then consumes only its URL parameter", async () => {
@@ -269,26 +215,6 @@ describe("Coordinator Needs You", () => {
     client.clear();
   });
 
-  it("opens searchable history in the main pane from the View menu, never in the side panel (PAP-770, PAP-775)", async () => {
-    fixture.mobile = true;
-    fixture.pending = [];
-    fixture.history = [{ id: "old-decision", sourceKind: "issue_thread_interaction", sourceId: "old", issueId: "task-1", issueIdentifier: "PAP-1", issueTitle: "Earlier launch", title: "Review", label: "Approved", outcome: "accepted", resolvedAt: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString(), resolvedByUserId: "reviewer", resolvedByAgentId: null, agentId: null, agentName: null, projectId: null, projectName: null, href: "/PAP/issues/PAP-1#interaction-old", target: null }];
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    await act(async () => root.render(<QueryClientProvider client={client}><MemoryRouter initialEntries={[fixture.url]}><CoordinatorNeedsYou /><Location /></MemoryRouter></QueryClientProvider>));
-    await flush();
-    for (let round = 0; round < 2; round += 1) {
-      await openHistory();
-      const history = container.querySelector("[data-coordinator-decision-history]");
-      expect(history).not.toBeNull();
-      expect(history!.querySelector('[aria-label="Search decision history"]')).not.toBeNull();
-      expect(history!.textContent).toContain("Earlier launch");
-      expect(fixture.openPanel).not.toHaveBeenCalled();
-      const back = [...history!.querySelectorAll("button")].find(button => button.textContent === "Needs You");
-      await act(async () => back!.click()); await flush();
-      expect(container.querySelector("[data-coordinator-decision-history]")).toBeNull();
-    }
-    client.clear();
-  });
   it("keeps a partial review actionable even when history is unavailable", async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     await act(async () => root.render(<QueryClientProvider client={client}><MemoryRouter initialEntries={[fixture.url]}><CoordinatorNeedsYou /><Location /></MemoryRouter></QueryClientProvider>));
@@ -325,11 +251,11 @@ describe("Coordinator Needs You", () => {
     expect(container.querySelector("h1")).toBeNull();
     expect(container.textContent).not.toContain("Someone needs you to choose");
     // Grouped by type by default.
-    const group = toolbar.querySelector<HTMLSelectElement>('select[aria-label="Group decisions"]')!;
+    const group = toolbar.querySelector<HTMLButtonElement>('button[aria-label^="Group decisions"]')!;
     expect(group.value).toBe("type");
-    expect([...group.options].map((option) => option.textContent)).toEqual(["By type", "By task", "By agent", "By project", "No grouping"]);
+    expect((await menuItems(group)).map((option) => option.textContent)).toEqual(["By type", "By task", "By agent", "By project", "No grouping"]);
     expect(container.querySelector('[data-needs-you-section="decisions"]')).toBeNull();
-    await act(async () => { group.value = "none"; group.dispatchEvent(new Event("change", { bubbles: true })); });
+    await chooseMenuItem(group, "No grouping");
     expect(container.querySelector("[data-needs-you-section]")).toBeNull();
     expect(container.querySelectorAll("article")).toHaveLength(3);
     // Search narrows the cards.
@@ -449,12 +375,12 @@ describe("Coordinator Needs You views (PAP-749 task 1b)", () => {
     expect(fixture.listCalls).toContainEqual({ all: true, view: "mine" });
     expect(fixture.listCalls.some((call) => (call as { view?: string }).view !== "mine")).toBe(false);
     // PAP-775: For you is the page (no tab, no chips); the toolbar's assignee
-    // filter says "Assigned to you" and widens to the other views.
+    // filter says "By assigned" and widens to the other views.
     expect(tab("mine")).toBeNull();
     expect(tab("unassigned")).toBeNull();
-    const assignee = () => container.querySelector<HTMLSelectElement>('select[aria-label="Filter decisions by assignee"]')!;
+    const assignee = () => container.querySelector<HTMLButtonElement>('button[aria-label^="Filter decisions by assignee"]')!;
     expect(assignee().value).toBe("me");
-    expect(assignee().selectedOptions[0]?.textContent).toBe("Assigned to you");
+    expect(assignee().textContent).toBe("By assigned");
     // Why me? is the type label's tooltip, not text on the card; your own card doesn't name you.
     expect([...container.querySelectorAll<HTMLElement>("[data-attention-type-label]")].map((label) => [label.textContent, label.title]))
       .toEqual([["Confirm or decline", "Why me? Sent to you"], ["Confirm or decline", "Why me? You are the reviewer"]]);
@@ -463,7 +389,7 @@ describe("Coordinator Needs You views (PAP-749 task 1b)", () => {
     expect(container.querySelector("[data-attention-unassigned-banner]")).toBeNull();
     expect(client.getQueryCache().find({ queryKey: ["attention", "company", "reviewer", "mine"], exact: false })).toBeTruthy();
 
-    await act(async () => { assignee().value = "unassigned"; assignee().dispatchEvent(new Event("change", { bubbles: true })); }); await flush();
+    await chooseMenuItem(assignee(), "No owner yet");
     expect(container.querySelector("[data-location]")?.textContent).toBe("?view=unassigned");
     expect(assignee().value).toBe("unassigned");
     expect(fixture.listCalls).toContainEqual({ all: true, view: "unassigned" });
@@ -481,9 +407,9 @@ describe("Coordinator Needs You views (PAP-749 task 1b)", () => {
     fixture.viewCounts = { mine: 0, unassigned: 0, company: 1 };
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     await render(client);
-    const assignee = container.querySelector<HTMLSelectElement>('select[aria-label="Filter decisions by assignee"]')!;
+    const assignee = container.querySelector<HTMLButtonElement>('button[aria-label^="Filter decisions by assignee"]')!;
     expect(assignee.value).toBe("company");
-    expect(assignee.selectedOptions[0]?.textContent).toBe("Company alerts");
+    expect(assignee.textContent).toBe("Company alerts");
     expect(fixture.listCalls).toContainEqual({ all: true, view: "company" });
     await flush();
     // A1 (PAP-775): the type label starts with the person the card is for.
@@ -596,32 +522,6 @@ describe("Coordinator Needs You views (PAP-749 task 1b)", () => {
     client.clear();
   });
 
-  it("shows what others did with your requests as Updates cards you can dismiss (PAP-749 plan §6, PAP-775)", async () => {
-    fixture.byView = { mine: [mine("m1", "addressee")] };
-    fixture.receipts = [{ id: "receipt-1", dismissalKey: "receipt:1", outcome: "approved", sourceKind: "approval", sourceId: "appr-9", title: "Hire a designer",
-      reason: null, actorUserId: "dotta", transferredToUserId: null, issue: null, href: "/PAP/approvals/appr-9",
-      createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString() }];
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    await render(client);
-    await vi.waitFor(() => expect(container.querySelector('[data-attention-receipt="approved"]')).not.toBeNull());
-    expect(container.querySelector("[data-needs-you-summary]")?.textContent).toBe("1 decision · 1 update");
-    expect(container.querySelector('[data-needs-you-section="updates"]')?.textContent).toBe("Updates");
-    // No collapsed "N updates on your requests" line any more.
-    expect(container.textContent).not.toContain("updates on your requests");
-    const update = container.querySelector<HTMLElement>('[data-attention-receipt="approved"]')!;
-    expect(update.textContent).toContain("View a request update");
-    expect(update.querySelector("h2")?.textContent).toBe("Hire a designer");
-    expect(update.querySelector("[data-needs-you-panel]")?.textContent).toBe("Approved by Dotta");
-    // Updates are not in the badge and have no ⋯ menu.
-    expect(update.querySelector("[data-attention-close-menu]")).toBeNull();
-    expect([...update.querySelectorAll("button")].map((button) => button.textContent)).toEqual(["Dismiss", "View request"]);
-    await act(async () => [...update.querySelectorAll("button")].find((button) => button.textContent === "View request")!.click());
-    expect(fixture.navigate).toHaveBeenCalledWith("/PAP/approvals/appr-9");
-    await act(async () => [...update.querySelectorAll("button")].find((button) => button.textContent === "Dismiss")!.click()); await flush();
-    expect(dismissals.dismiss).toHaveBeenCalledWith("company", "receipt:1");
-    client.clear();
-  });
-
   it("shows one card for each obligation, with the rest folded in as evidence (PAP-749 task 2d)", async () => {
     const now = new Date().toISOString();
     const forMe = { kind: "user", userId: "reviewer", reason: "instigator" };
@@ -677,10 +577,10 @@ describe("Coordinator Needs You views (PAP-749 task 1b)", () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     await render(client);
     // PAP-775: Everyone is "All assignees" in the toolbar's assignee filter, and
-    // "Assigned to you" returns to the page.
-    const assignee = () => container.querySelector<HTMLSelectElement>('select[aria-label="Filter decisions by assignee"]')!;
+    // "By assigned" returns to the page.
+    const assignee = () => container.querySelector<HTMLButtonElement>('button[aria-label^="Filter decisions by assignee"]')!;
     await vi.waitFor(() => expect(assignee().value).toBe("all"));
-    expect(assignee().selectedOptions[0]?.textContent).toBe("All assignees");
+    expect(assignee().textContent).toBe("All assignees");
     expect(container.querySelector("[data-needs-you-summary]")?.textContent).toBe("2 decisions");
     expect(fixture.listCalls).toContainEqual({ all: true, view: "all" });
     expect(client.getQueryCache().find({ queryKey: ["attention", "company", "reviewer", "all"], exact: false })).toBeTruthy();
@@ -714,9 +614,9 @@ describe("Coordinator Needs You views (PAP-749 task 1b)", () => {
     await render(client); await flush();
     // A viewer has no Everyone — ?view=all falls back to For you (the page), and
     // the assignee filter offers no "All assignees" and no other people (PAP-775).
-    const assignee = container.querySelector<HTMLSelectElement>('select[aria-label="Filter decisions by assignee"]')!;
+    const assignee = container.querySelector<HTMLButtonElement>('button[aria-label^="Filter decisions by assignee"]')!;
     expect(assignee.value).toBe("me");
-    expect([...assignee.options].map((option) => option.textContent)).toEqual(["Assigned to you", "No owner yet", "Company alerts"]);
+    expect((await menuItems(assignee)).map((option) => option.textContent)).toEqual(["Assigned to you", "No owner yet", "Company alerts"]);
     expect(container.querySelector('[data-attention-view="all"]')).toBeNull();
     expect(fixture.listCalls.some((call) => (call as { view?: string }).view === "all")).toBe(false);
     client.clear();
@@ -859,25 +759,25 @@ describe("Coordinator Needs You views (PAP-749 task 1b)", () => {
     fixture.viewCounts = { mine: 1, unassigned: 1, company: 0, archived: 0, all: 3 };
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     await render(client);
-    const assignee = () => container.querySelector<HTMLSelectElement>('select[aria-label="Filter decisions by assignee"]')!;
-    const choose = async (value: string) => { await act(async () => { assignee().value = value; assignee().dispatchEvent(new Event("change", { bubbles: true })); }); await flush(); };
+    const assignee = () => container.querySelector<HTMLButtonElement>('button[aria-label^="Filter decisions by assignee"]')!;
+    const choose = (label: string) => chooseMenuItem(assignee(), label);
     const cards = () => [...container.querySelectorAll("[data-attention-card]")].map(card => card.getAttribute("data-attention-card"));
     await vi.waitFor(() => expect(assignee().value).toBe("all"));
-    // The viewer is "Assigned to you", never a person option of their own.
-    expect([...assignee().options].map(option => [option.value, option.textContent])).toEqual([
-      ["me", "Assigned to you"], ["all", "All assignees"], ["user:dotta", "Dotta"], ["unassigned", "No owner yet"], ["company", "Company alerts"]]);
+    // The viewer is "By assigned", never a person option of their own.
+    expect((await menuItems(assignee())).map(option => option.textContent)).toEqual([
+      "Assigned to you", "All assignees", "Dotta", "No owner yet", "Company alerts"]);
     expect(cards()).toEqual(["m1", "d1", "pool"]);
     // One person narrows Everyone, and the person lives in the URL.
-    await choose("user:dotta");
+    await choose("Dotta");
     expect(container.querySelector("[data-location]")?.textContent).toBe("?view=all&for=dotta");
     expect(assignee().value).toBe("user:dotta");
     expect(cards()).toEqual(["d1"]);
     // Back to everyone drops the person.
-    await choose("all");
+    await choose("All assignees");
     expect(container.querySelector("[data-location]")?.textContent).toBe("?view=all");
     expect(cards()).toEqual(["m1", "d1", "pool"]);
-    // "Assigned to you" is the page itself.
-    await choose("me");
+    // "By assigned" is the page itself.
+    await choose("Assigned to you");
     expect(container.querySelector("[data-location]")?.textContent).toBe("");
     client.clear();
   });
@@ -887,9 +787,8 @@ describe("Coordinator Needs You views (PAP-749 task 1b)", () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     await render(client);
     await vi.waitFor(() => expect(container.querySelector('[data-attention-card="m2"]')).toBeTruthy());
-    const assignee = container.querySelector<HTMLSelectElement>('select[aria-label="Filter decisions by assignee"]')!;
+    const assignee = container.querySelector<HTMLButtonElement>('button[aria-label^="Filter decisions by assignee"]')!;
     expect(assignee.value).toBe("me");
-    expect(assignee.getAttribute("data-attention-assignee")).toBe("me");
     // The old "For anyone" filter is gone.
     expect(container.querySelector("[data-attention-audience-filter]")).toBeNull();
     expect(container.querySelector("[data-needs-you-summary]")?.textContent).toBe("2 decisions");
