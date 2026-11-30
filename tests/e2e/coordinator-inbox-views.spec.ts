@@ -93,7 +93,8 @@ for (const mobile of [false, true]) test(`Mine retains Inbox behavior inside Tas
       await page.getByRole("link", { name: "Inbox", exact: true }).click();
       const inbox = page.getByRole("region", { name: "Inbox", exact: true });
       await expect(inbox.getByRole("toolbar", { name: "Decisions controls" })).toBeVisible();
-      await expect(inbox.getByLabel("Filter decisions by assignee")).toHaveValue("me");
+      // The assignee filter is a menu button that names its current choice.
+      await expect(inbox.getByRole("button", { name: "Filter decisions by assignee, Assigned to you", exact: true })).toBeVisible();
     }
   } finally {
     await request.put(preferencePath, { data: { coordinatorWorkspaceEnabled: preferences.coordinatorWorkspaceEnabled } });
