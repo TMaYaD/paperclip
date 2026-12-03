@@ -157,6 +157,12 @@ export interface DatabaseClientOptions {
    * `postgres.js`).
    */
   applicationName?: string;
+  /**
+   * postgres.js `path` — connect through this Unix socket instead of the URL's
+   * host and port. Credentials and database still come from the URL, and every
+   * private client derived from the owner inherits it.
+   */
+  socketPath?: string;
 }
 
 /**
@@ -250,6 +256,7 @@ export function postgresJsOptions(options: DatabaseClientOptions): Record<string
   if (options.idleTimeoutSeconds !== undefined) driverOptions.idle_timeout = options.idleTimeoutSeconds;
   if (options.connectTimeoutSeconds !== undefined) driverOptions.connect_timeout = options.connectTimeoutSeconds;
   if (options.maxLifetimeSeconds !== undefined) driverOptions.max_lifetime = options.maxLifetimeSeconds;
+  if (options.socketPath !== undefined) driverOptions.path = options.socketPath;
   if (options.applicationName !== undefined) {
     driverOptions.connection = { application_name: options.applicationName };
   }
@@ -259,8 +266,36 @@ export function postgresJsOptions(options: DatabaseClientOptions): Record<string
 // A long advisory-lock transaction must not borrow the normal pool that its
 // work needs for progress writes. Keep connection configuration private to the
 // originating Db lifetime; callers receive neither URLs nor credentials.
-const dedicatedDbFactories = new WeakMap<object, () => Db>();
 const ownedDatabaseListenerFactories = new WeakMap<object, () => Db>();
+
+export const DEDICATED_CONNECTION_IDLE_MAX = 4;
+
+type DedicatedConnectionSet = {
+  create(): Db;
+  idle: Db[];
+  ended: WeakSet<Db>;
+  closed: boolean;
+};
+const dedicatedConnectionSets = new WeakMap<object, DedicatedConnectionSet>();
+
+function trackClientEnd(client: Db, onEnd: (timeoutSeconds: number | undefined) => Promise<void> | void): void {
+  const sql = client.$client;
+  const end = sql.end;
+  sql.end = async (options?: { timeout?: number }) => {
+    await Promise.all([onEnd(options?.timeout), end(options)]);
+  };
+}
+
+async function endDedicatedConnections(clients: Db[], timeoutSeconds: number): Promise<void> {
+  await Promise.all(clients.map(client => client.$client.end({ timeout: timeoutSeconds }).catch(() => undefined)));
+}
+
+export async function closeDedicatedDbConnections(db: Db, timeoutSeconds: number): Promise<void> {
+  const set = dedicatedConnectionSets.get(db);
+  if (!set) return;
+  set.closed = true;
+  await endDedicatedConnections(set.idle.splice(0), timeoutSeconds);
+}
 
 export interface OwnedDatabaseListener {
   listen: Db["$client"]["listen"];
@@ -277,12 +312,49 @@ export function createOwnedDatabaseListener(db: Db): OwnedDatabaseListener {
   };
 }
 
+const DEDICATED_SESSION_RESET_TIMEOUT_MS = 1_000;
+
+/**
+ * Clears session state an action left behind, so a reused session behaves like
+ * a new one. Not `DISCARD ALL`: it drops the prepared statements postgres.js
+ * still has cached. Returns false when the session must be closed instead,
+ * including when abandoned work still occupies its only connection.
+ */
+async function resetDedicatedSession(client: Db): Promise<boolean> {
+  let timer: NodeJS.Timeout | undefined;
+  // A tagged query, because response capture attributes `unsafe` to the caller.
+  const reset = client.$client`select pg_advisory_unlock_all(); reset all; discard temp`.simple()
+    .then(() => true, () => false);
+  const expired = new Promise<boolean>(resolve => {
+    timer = setTimeout(() => resolve(false), DEDICATED_SESSION_RESET_TIMEOUT_MS);
+  });
+  try { return await Promise.race([reset, expired]); }
+  finally { clearTimeout(timer); }
+}
+
 export async function withDedicatedDbConnection<T>(db: Db, action: (dedicated: Db) => Promise<T>): Promise<T> {
-  const factory = dedicatedDbFactories.get(db);
-  if (!factory) throw new Error("dedicated_connection_requires_create_db");
-  const dedicated = factory();
-  try { return await action(dedicated); }
-  finally { await dedicated.$client.end({ timeout: 1 }); }
+  const set = dedicatedConnectionSets.get(db);
+  if (!set) throw new Error("dedicated_connection_requires_create_db");
+  let dedicated: Db | undefined;
+  while (!dedicated && set.idle.length) {
+    const candidate = set.idle.pop()!;
+    if (!set.ended.has(candidate)) dedicated = candidate;
+  }
+  dedicated ??= set.create();
+  let completed = false;
+  try {
+    const result = await action(dedicated);
+    completed = true;
+    return result;
+  } finally {
+    const retainable = () => completed && !set.closed && !set.ended.has(dedicated) && set.idle.length < DEDICATED_CONNECTION_IDLE_MAX;
+    // Check again after the reset: shutdown or other releases can overtake it.
+    if (retainable() && await resetDedicatedSession(dedicated) && retainable()) {
+      set.idle.push(dedicated);
+    } else if (!set.ended.has(dedicated)) {
+      await dedicated.$client.end({ timeout: 1 });
+    }
+  }
 }
 
 // postgres.js pipelines a query onto a busy connection when none is idle, so
@@ -363,7 +435,7 @@ export function createDb(url: string, options?: DatabaseClientOptions) {
   return createDbClient(url, resolved);
 }
 
-function createDbClient(url: string, resolved: DatabaseClientOptions, owner?: object) {
+function createDbClient(url: string, resolved: DatabaseClientOptions, owner?: object, dedicatedSet?: DedicatedConnectionSet) {
   const sql = postgres(url, postgresJsOptions(resolved));
   if (resolved.prepare === true) installPreparedQueries(sql);
   const key = hostPortKeyOrNull(url);
@@ -374,9 +446,22 @@ function createDbClient(url: string, resolved: DatabaseClientOptions, owner?: ob
   // that know the complete operation is idempotent.
   const db = installDatabaseWorkSignals(drizzlePg(sql, { schema }), owner);
   installDatabaseResponseCapture(db, schema);
-  dedicatedDbFactories.set(db, () => createDbClient(url, {
-    ...resolved, maxConnections: 1, applicationName: "paperclip-workspace-finalization-lock",
-  }, db));
+  const ownerSet = owner ? dedicatedConnectionSets.get(owner) : undefined;
+  if (dedicatedSet) {
+    trackClientEnd(db, () => { dedicatedSet.ended.add(db); });
+    dedicatedConnectionSets.set(db, dedicatedSet);
+  } else if (ownerSet) {
+    dedicatedConnectionSets.set(db, ownerSet);
+  } else {
+    const set: DedicatedConnectionSet = {
+      create: () => createDbClient(url, {
+        ...resolved, maxConnections: 1, applicationName: "paperclip-workspace-finalization-lock",
+      }, db, set),
+      idle: [], ended: new WeakSet(), closed: false,
+    };
+    dedicatedConnectionSets.set(db, set);
+    trackClientEnd(db, timeoutSeconds => closeDedicatedDbConnections(db, timeoutSeconds ?? 1));
+  }
   ownedDatabaseListenerFactories.set(db, () => createDbClient(url, {
     ...resolved, maxConnections: 1,
   }, db));
