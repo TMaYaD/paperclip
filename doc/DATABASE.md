@@ -674,8 +674,10 @@ single-connection clients idle for reuse; they follow the same idle timeout and
 max lifetime as the main pool. This is not an admission limit: callers hold
 advisory locks and nest dedicated actions, so an action that finds no idle
 client opens one and closes it on release when four are already retained. A
-connection whose action throws is closed, never reused. Actions must keep
-session state transaction-scoped (`pg_advisory_xact_lock`,
+connection whose action throws is closed, never reused. Before a client returns
+to the idle set, Paperclip releases session advisory locks, runs `RESET ALL` and
+drops temporary tables; a failed or slow reset closes the client. This is a
+safety net. Actions must still keep session state transaction-scoped (`pg_advisory_xact_lock`,
 `set_config(..., true)`). Like the main pool, a retained session sees an
 `ALTER DATABASE` or `ALTER ROLE ... SET` change only after it reconnects; a test
 that changes such a setting calls `closeDedicatedDbConnections` first. Shutdown

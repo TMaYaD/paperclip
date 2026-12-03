@@ -83,8 +83,10 @@ describe("databaseClientOptionsFromEnv", () => {
         connectTimeoutSeconds: 10,
         maxLifetimeSeconds: 1800,
         applicationName: "paperclip-web",
+        socketPath: "/tmp/.s.PGSQL.54329",
       }),
     ).toEqual({
+      path: "/tmp/.s.PGSQL.54329",
       prepare: false,
       max: 25,
       idle_timeout: 60,

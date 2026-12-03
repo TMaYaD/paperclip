@@ -89,6 +89,7 @@ import { verifyStoppedNativeSessionForReplacement } from "./services/native-runt
 import { registerNativeCleanupReleaseWake } from "./services/native-runtime/native-cleanup-release-wake.js";
 import { logNativeCleanupQuarantines } from "./services/native-runtime/native-cleanup-quarantine-log.js";
 import { embeddedPostgresOwnerPort } from "./embedded-postgres-owner.js";
+import { resolveEmbeddedPostgresSocket } from "./embedded-postgres-socket.js";
 import { deliverExecutionStatuses } from "./services/execution-status-delivery.js";
 import { deliverReconciledExecutions, settleUnrecoverableExecutions } from "./services/execution-recovery-resolution.js";
 import { deliverPendingPauseResumes } from "./services/issue-tree-resume.js";
@@ -126,6 +127,7 @@ import {
   closeCheckpointDb,
   closeFileStorageDb,
   closeDedicatedDbConnections,
+  databaseClientOptionsFromEnv,
 } from "@paperclipai/db";
 import detectPort from "detect-port";
 import { createApp } from "./app.js";
@@ -729,7 +731,13 @@ async function startServerWithDatabaseTeardown(
       autoApply: shouldAutoApplyFirstRunMigrations,
     });
   
-    db = createDb(embeddedConnectionString);
+    // Only the long-lived clients use the socket. Migrations, backups and the
+    // CLI parse the connection string, so it stays a TCP URL.
+    const transport = resolveEmbeddedPostgresSocket({ dataDir, port });
+    db = transport.socketPath
+      ? createDb(embeddedConnectionString, { ...databaseClientOptionsFromEnv(), socketPath: transport.socketPath })
+      : createDb(embeddedConnectionString);
+    logger.info(transport, `Embedded PostgreSQL clients connect over ${transport.socketPath ? "a Unix socket" : "TCP loopback"}`);
     pluginMigrationDb = db;
     logger.info("Embedded PostgreSQL ready");
     activeDatabaseConnectionString = embeddedConnectionString;

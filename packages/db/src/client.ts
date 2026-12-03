@@ -157,6 +157,12 @@ export interface DatabaseClientOptions {
    * `postgres.js`).
    */
   applicationName?: string;
+  /**
+   * postgres.js `path` — connect through this Unix socket instead of the URL's
+   * host and port. Credentials and database still come from the URL, and every
+   * private client derived from the owner inherits it.
+   */
+  socketPath?: string;
 }
 
 /**
@@ -250,6 +256,7 @@ export function postgresJsOptions(options: DatabaseClientOptions): Record<string
   if (options.idleTimeoutSeconds !== undefined) driverOptions.idle_timeout = options.idleTimeoutSeconds;
   if (options.connectTimeoutSeconds !== undefined) driverOptions.connect_timeout = options.connectTimeoutSeconds;
   if (options.maxLifetimeSeconds !== undefined) driverOptions.max_lifetime = options.maxLifetimeSeconds;
+  if (options.socketPath !== undefined) driverOptions.path = options.socketPath;
   if (options.applicationName !== undefined) {
     driverOptions.connection = { application_name: options.applicationName };
   }
@@ -305,6 +312,26 @@ export function createOwnedDatabaseListener(db: Db): OwnedDatabaseListener {
   };
 }
 
+const DEDICATED_SESSION_RESET_TIMEOUT_MS = 1_000;
+
+/**
+ * Clears session state an action left behind, so a reused session behaves like
+ * a new one. Not `DISCARD ALL`: it drops the prepared statements postgres.js
+ * still has cached. Returns false when the session must be closed instead,
+ * including when abandoned work still occupies its only connection.
+ */
+async function resetDedicatedSession(client: Db): Promise<boolean> {
+  let timer: NodeJS.Timeout | undefined;
+  // A tagged query, because response capture attributes `unsafe` to the caller.
+  const reset = client.$client`select pg_advisory_unlock_all(); reset all; discard temp`.simple()
+    .then(() => true, () => false);
+  const expired = new Promise<boolean>(resolve => {
+    timer = setTimeout(() => resolve(false), DEDICATED_SESSION_RESET_TIMEOUT_MS);
+  });
+  try { return await Promise.race([reset, expired]); }
+  finally { clearTimeout(timer); }
+}
+
 export async function withDedicatedDbConnection<T>(db: Db, action: (dedicated: Db) => Promise<T>): Promise<T> {
   const set = dedicatedConnectionSets.get(db);
   if (!set) throw new Error("dedicated_connection_requires_create_db");
@@ -320,7 +347,9 @@ export async function withDedicatedDbConnection<T>(db: Db, action: (dedicated: D
     completed = true;
     return result;
   } finally {
-    if (completed && !set.closed && !set.ended.has(dedicated) && set.idle.length < DEDICATED_CONNECTION_IDLE_MAX) {
+    const retainable = () => completed && !set.closed && !set.ended.has(dedicated) && set.idle.length < DEDICATED_CONNECTION_IDLE_MAX;
+    // Check again after the reset: shutdown or other releases can overtake it.
+    if (retainable() && await resetDedicatedSession(dedicated) && retainable()) {
       set.idle.push(dedicated);
     } else if (!set.ended.has(dedicated)) {
       await dedicated.$client.end({ timeout: 1 });

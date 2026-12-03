@@ -2,6 +2,7 @@ export {
   createDb,
   withDedicatedDbConnection,
   closeDedicatedDbConnections,
+  databaseClientOptionsFromEnv,
   DEDICATED_CONNECTION_IDLE_MAX,
   createOwnedDatabaseListener,
   type OwnedDatabaseListener,
