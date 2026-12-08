@@ -24,7 +24,8 @@ import { readGitConnectionFailure } from "../git-connection-failure.js";
 import { CONFIGURATION_INCOMPLETE_FAILURE_CODE, ConfigurationIncompleteFailure } from "./run-preparation.js";
 import { isWorkspaceValidationFailedRun, isWorkspaceValidationFailure, attachPaperclipSessionMetadataToSessionParams } from "./workspaces.js";
 import { preserveWorkspaceRestoreRecoveryMetadataSql } from "../legacy-workspace-restore-recovery.js";
-import { cancellationResultJson, controllerLeaseLossCancellation, readRunCancellation } from "../run-cancellation.js";
+import { cancellationResultJson, controllerLeaseLossCancellation, hasRequestedReassignmentStop, readRunCancellation, readStopCleanupFailure, REASSIGNMENT_STOP_REASON, STOP_CLEANUP_FAILURE_KEY, type StopCleanupFailure } from "../run-cancellation.js";
+import { describeDatabaseErrorCause } from "../database-lock-conflict.js";
 import { CONTROLLER_LEASE_LOST_FAILURE_CODE, LegacyControllerLeaseLostError } from "../legacy-controller-lease.js";
 import { REVIEWED_CHAT_BINDING_NOT_READY, ReviewedChatBindingNotReadyError, reviewedChatBindingDenialResultJson } from "../reviewed-chat-binding-diagnostics.js";
 import { accountRunCost } from "../run-cost-accounting.js";
@@ -430,6 +431,10 @@ export function createHeartbeatRunCompletion(db: Db, dependencies: HeartbeatRunC
       outcome = latestRun.status;
     } else if (signal.aborted) {
       outcome = "cancelled";
+    } else if (run.runtimeMode === "legacy" && readStopCleanupFailure(adapterResult.resultJson)) {
+      // Host cleanup failed after a requested Stop killed the process. The run
+      // ends as that Stop asked; the cleanup failure stays as a warning.
+      outcome = "cancelled";
     } else if (adapterResult.nativeFinalization) {
       const nativeTerminal =
         adapterResult.nativeFinalization.terminal.runTerminalState;
@@ -475,7 +480,8 @@ export function createHeartbeatRunCompletion(db: Db, dependencies: HeartbeatRunC
     const normalizedUsage = sessionUsageResolution.normalizedUsage;
     const runErrorMessage =
       outcome === "cancelled"
-        ? redactCurrentUserText(latestRun?.error ?? adapterResult.errorMessage ?? "Cancelled", currentUserRedactionOptions)
+        ? redactCurrentUserText(latestRun?.error ?? (hasRequestedReassignmentStop(latestRun) ? REASSIGNMENT_STOP_REASON : null)
+          ?? adapterResult.errorMessage ?? "Cancelled", currentUserRedactionOptions)
         : outcome === "succeeded"
           ? null
           : redactCurrentUserText(
@@ -489,7 +495,7 @@ export function createHeartbeatRunCompletion(db: Db, dependencies: HeartbeatRunC
       outcome === "timed_out"
         ? "timeout"
         : outcome === "cancelled"
-          ? (latestRun?.errorCode ?? "cancelled")
+          ? (latestRun?.errorCode ?? (hasRequestedReassignmentStop(latestRun) ? "issue_reassigned" : "cancelled"))
           : outcome === "failed"
             ? (adapterResult.errorCode ??
               recordedResponsibleUserDenialCode ??
@@ -1152,7 +1158,11 @@ export function createHeartbeatRunCompletion(db: Db, dependencies: HeartbeatRunC
       recordedResponsibleUserDenialCode ??
       nativeTerminalFailureCode ??
       "adapter_failed";
-    logger.error({ err: identityRedactor.redact({ message: err instanceof Error ? err.message : String(err), stack: err instanceof Error ? err.stack : undefined }), runId }, "heartbeat execution failed");
+    // Drizzle keeps the PostgreSQL error (code, constraint, detail) in `cause`,
+    // which the default error serializer does not print.
+    const databaseCause = describeDatabaseErrorCause(err);
+    logger.error({ err: identityRedactor.redact({ message: err instanceof Error ? err.message : String(err), stack: err instanceof Error ? err.stack : undefined }),
+      ...(databaseCause ? { cause: identityRedactor.redact(databaseCause) } : {}), runId }, "heartbeat execution failed");
 
     let logSummary: {
       bytes: number | null;
@@ -1180,18 +1190,30 @@ export function createHeartbeatRunCompletion(db: Db, dependencies: HeartbeatRunC
       );
     });
 
-    const stoppedDuringFailure = signal.aborted;
-    const stopSnapshot = stoppedDuringFailure ? await getRun(run.id) : null;
+    // A legacy process killed by an issue reassignment's Stop has no abort
+    // signal; the Stop is recorded on the run before the kill. Either way the
+    // run ends as the Stop asked, and the failure that followed stays a warning.
+    const currentSnapshot = signal.aborted ? await getRun(run.id)
+      : run.runtimeMode === "legacy" ? await getRun(run.id).catch(() => null) : null;
+    const reassignmentStop = !signal.aborted && hasRequestedReassignmentStop(currentSnapshot);
+    const stoppedDuringFailure = signal.aborted || reassignmentStop;
+    const stopSnapshot = stoppedDuringFailure ? currentSnapshot : null;
     const failureOutcome = stoppedDuringFailure ? "cancelled" : "failed";
+    const stopCleanupFailure: StopCleanupFailure | null = reassignmentStop ? {
+      phase: "execution", message: thrownMessage.slice(0, 512),
+      ...(databaseCause?.code ? { databaseErrorCode: databaseCause.code } : {}), recordedAt: new Date().toISOString(),
+    } : null;
+    const stopErrorCode = reassignmentStop ? "issue_reassigned" : failureErrorCode;
     const failedRunWrite = await measureRunPhase("completion.terminal_write", () => setRunStatusIfRunning(run.id, failureOutcome, {
-      error: message,
-      errorCode: stopSnapshot?.errorCode ?? failureErrorCode,
+      error: reassignmentStop ? (stopSnapshot?.error ?? REASSIGNMENT_STOP_REASON) : message,
+      errorCode: stopSnapshot?.errorCode ?? stopErrorCode,
       finishedAt: new Date(),
       resultJson: mergeRunStopMetadataForAgent(agent, failureOutcome, {
-        errorCode: failureErrorCode,
+        errorCode: stopErrorCode,
         errorMessage: thrownMessage,
         resultJson: {
           ...parseObject(stopSnapshot?.resultJson),
+          ...(stopCleanupFailure ? { [STOP_CLEANUP_FAILURE_KEY]: stopCleanupFailure } : {}),
           ...(providerFailure ? { providerFailure: { ...providerFailure,
             message: redactCurrentUserText(identityRedactor.redact(providerFailure.message), currentUserRedactionOptions) } } : {}),
           ...(interruptedExactResume ? { nativeExactResumeRefusal: {

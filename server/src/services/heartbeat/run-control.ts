@@ -151,6 +151,7 @@ import type { createHeartbeatQueue } from "./queue.js";
 import type { createHeartbeatRecovery } from "./recovery.js";
 import type { createWakeQueue, PostCommitEffect as WakeQueuePostCommitEffect } from "../../modules/wake-queue/index.js";
 import type { environmentRunOrchestrator } from "../environment-run-orchestrator.js";
+import { retryOnTransientLockConflict } from "../database-lock-conflict.js";
 
 type ProcessRunCancellationSettlement = {
   settled: Promise<void>;
@@ -1259,6 +1260,7 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
     };
     const handoffIssueId = run.nativeIssueId ?? run.issueId ?? (typeof run.contextSnapshot?.issueId === "string" ? run.contextSnapshot.issueId : null);
     const supersedesCaseHandoff = options.resultJson?.cancelledByActorType === "user" || options.errorCode === "issue_reassigned";
+    const reassignmentStopRequested = options.errorCode === "issue_reassigned" && options.resultJson?.reassignmentStopConfirmed === true;
     let cancellationClaimed = false;
     let caseHandoffRetryClaimed = false;
     if (handoffIssueId && supersedesCaseHandoff && options.resultJson?.caseHandoffYieldStop !== true) {
@@ -1306,6 +1308,9 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
         const [fenced] = await tx.update(heartbeatRuns).set({
           resultJson: sql`coalesce(${heartbeatRuns.resultJson}, '{}'::jsonb) || ${JSON.stringify({
             ...attribution, executionCancellation: { state: "requested", requestedAt }, ...guardedCancellation,
+            // Durable before the process is killed: a cleanup failure after this
+            // Stop is settled as the requested cancellation, not as a run failure.
+            ...(reassignmentStopRequested ? { reassignmentStopRequested: true } : {}),
           })}::jsonb`,
         }).where(and(eq(heartbeatRuns.id, runId), eq(heartbeatRuns.companyId, run!.companyId),
           inArray(heartbeatRuns.status, cancellableStatuses))).returning();
@@ -1413,7 +1418,7 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
           // Record handoff intent before native cancellation can finalize and release
           // the run. Only its audited stop acknowledgement suppresses recovery.
           resultJson: runCancellationFenceSql({ cancellation, errorCode, attribution,
-            reassignmentStopRequested: options.errorCode === "issue_reassigned" && options.resultJson?.reassignmentStopConfirmed === true }),
+            reassignmentStopRequested }),
         }).where(and(eq(heartbeatRuns.id, runId), inArray(heartbeatRuns.status,
           options.expectedStatus ? [options.expectedStatus] : pendingNativeRetry ? [...CANCELLABLE_HEARTBEAT_RUN_STATUSES, "failed"] : [...CANCELLABLE_HEARTBEAT_RUN_STATUSES],
         ))).returning();
@@ -1588,7 +1593,11 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
             persistedCancellationRun = await getRun(run.id);
           }
           const persistedCancellationResult = parseObject(persistedCancellationRun?.resultJson);
-          return await setRunStatusFromLive(
+          // The process is already stopped. Its adapter is finalizing the same
+          // run concurrently, so a lock conflict here must not fail the Stop
+          // (and with it the caller's reassignment). The write is a status CAS
+          // in its own transaction, so repeating it after a rollback is safe.
+          return await retryOnTransientLockConflict(() => setRunStatusFromLive(
             run.id,
             "cancelled",
             pendingNativeRetry
@@ -1648,7 +1657,7 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
                 sql`not exists (select 1 from ${nativeRunFinalizations} where ${nativeRunFinalizations.runId} = ${run.id} and ${nativeRunFinalizations.resultId} is not null)`)
                 : undefined,
               run.runtimeMode === "native" ? sql`coalesce(${heartbeatRuns.resultJson}->'nativeStartupCleanup'->>'state', '') <> 'pending'` : undefined),
-          );
+          ), 3);
         } catch (error) {
           if (processCancellationSettlement) {
             processCancellationSettlement.failed = true;

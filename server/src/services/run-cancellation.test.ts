@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { cancellationResultJson, canContinueCancelledRun, controllerLeaseLossCancellation, isUnexpectedRunCancellation,
-  readControllerLeaseLossCause, readRunCancellation, requestedRunCancellation } from "./run-cancellation.js";
+import { cancellationResultJson, canContinueCancelledRun, controllerLeaseLossCancellation, hasRequestedReassignmentStop, isUnexpectedRunCancellation,
+  readControllerLeaseLossCause, readRunCancellation, readStopCleanupFailure, requestedRunCancellation } from "./run-cancellation.js";
 
 describe("cancellation provenance", () => {
   const run = { status: "cancelled", runtimeMode: "legacy" as const, startedAt: new Date(0), finishedAt: new Date(1),
@@ -11,6 +11,21 @@ describe("cancellation provenance", () => {
     expect(resultJson?.cancellation).toEqual(cancellation);
     expect(isUnexpectedRunCancellation({ ...run, resultJson })).toBe(false);
     expect(canContinueCancelledRun({ ...run, resultJson })).toBe(false);
+  });
+  it("records a reassignment Stop as an expected control-plane cancellation", () => {
+    const running = { ...run, status: "running", errorCode: null, error: null, resultJson: { reassignmentStopRequested: true } };
+    expect(hasRequestedReassignmentStop(running)).toBe(true);
+    expect(hasRequestedReassignmentStop({ errorCode: "issue_reassigned", resultJson: null })).toBe(true);
+    expect(hasRequestedReassignmentStop({ errorCode: "cancelled", resultJson: {} })).toBe(false);
+    expect(cancellationResultJson(running, "cancelled", {}, "issue_reassigned")?.cancellation).toMatchObject({
+      source: "control_plane", expected: true, reason: "Cancelled before issue reassignment" });
+  });
+  it("reads only well-formed stop cleanup warnings", () => {
+    const warning = { phase: "workspace_finalize", message: "deadlock detected", databaseErrorCode: "40P01", recordedAt: "2026-12-08T11:17:28.750Z" };
+    expect(readStopCleanupFailure({ stopCleanupFailure: warning })).toEqual(warning);
+    expect(readStopCleanupFailure({ stopCleanupFailure: { ...warning, phase: "other" } })).toBeNull();
+    expect(readStopCleanupFailure({ stopCleanupFailure: "deadlock" })).toBeNull();
+    expect(readStopCleanupFailure(null)).toBeNull();
   });
   it("records queue interruption and shutdown as expected system actions", () => {
     expect(requestedRunCancellation({ queuedCommentInterruptQueueId: "queue", cancelledByUserId: "board" }, "Send messages"))

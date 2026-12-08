@@ -17,6 +17,7 @@ import { getWorkspaceOperationLogStore } from "./workspace-operation-log-store.j
 import { persistActivity, publishActivity, type ActivityPublication } from "./activity-log.js";
 import { crashPoint } from "@paperclipai/shared/crash-points";
 import { DELIVERY_QUEUES, notifyDeliveryWork } from "./delivery-work-notifications.js";
+import { retryOnTransientLockConflict } from "./database-lock-conflict.js";
 
 type WorkspaceOperationRow = typeof workspaceOperations.$inferSelect;
 
@@ -669,7 +670,11 @@ export function workspaceOperationService(db: Db) {
               startedAt,
               updatedAt: startedAt,
             });
-            const publish = async () => {
+            // A finalize row is written while Stop may be updating the same run
+            // and its work queues. A lock conflict rolled the whole transaction
+            // back, so retry it once before failing the run's settlement.
+            const publish = () => retryOnTransientLockConflict(publishOnce).then(() => { published = true; });
+            const publishOnce = async () => {
               if (runtimeControlAction) {
                 // Wake the ownership worker (on any server) before the row it
                 // announces, so a quiet worker starts watching this owner.
@@ -681,7 +686,6 @@ export function workspaceOperationService(db: Db) {
               } else {
                 await writeState(insertRunning);
               }
-              published = true;
             };
             if (recordInput.admit) await recordInput.admit(publish);
             else await publish();
