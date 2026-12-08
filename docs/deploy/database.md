@@ -24,6 +24,8 @@ Data persists across restarts. To reset: `rm -rf ~/.paperclip/instances/default/
 
 The Docker quickstart also uses embedded PostgreSQL by default.
 
+The server connects to its embedded PostgreSQL through the cluster's Unix socket when one is available, and over TCP loopback otherwise (always on Windows). The startup log names the transport in use. Set `PAPERCLIP_EMBEDDED_POSTGRES_SOCKET=0` to force TCP. Migrations, backups, and the CLI still use the TCP address.
+
 ## 2. Local PostgreSQL (Docker)
 
 For a full PostgreSQL server locally:
