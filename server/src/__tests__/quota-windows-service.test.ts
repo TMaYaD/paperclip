@@ -1,4 +1,5 @@
 import { codexQuotaObservations } from "../services/codex-quota-observations.js";
+import { claudeQuotaObservations } from "../services/claude-quota-observations.js";
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 
 vi.mock("../adapters/registry.js", () => ({
@@ -18,6 +19,20 @@ describe("fetchAllQuotaWindows", () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
+  });
+
+  it("skips the Claude usage request while a run reading is fresh", async () => {
+    const passive = { provider: "anthropic", source: "claude-run-stream", ok: true, windows: [] };
+    const read = vi.spyOn(claudeQuotaObservations, "read").mockReturnValue(passive);
+    const claude = vi.fn().mockResolvedValue({ ...passive, source: "anthropic-oauth" });
+    vi.mocked(listServerAdapters).mockReturnValue([{ type: "claude_local", getQuotaWindows: claude }] as never);
+    expect((await fetchAllQuotaWindows())[0]).toEqual(passive);
+    expect(read).toHaveBeenCalledWith(120_000);
+    expect(claude).not.toHaveBeenCalled();
+    read.mockReturnValue(null);
+    expect((await fetchAllQuotaWindows())[0].source).toBe("anthropic-oauth");
+    expect(claude).toHaveBeenCalledOnce();
+    read.mockRestore();
   });
 
   it("skips the Codex probe while passive data is fresh without starving Claude", async () => {
