@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  activityLog,
   agents,
   agentWakeupRequests,
   budgetPolicies,
@@ -446,6 +447,55 @@ describeEmbeddedPostgres("heartbeat subscription window wait", () => {
 
     expect(await waitForCondition(async () => (await readRun(runId))?.status === "succeeded")).toBe(true);
     expect(mockAdapterExecute).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops a due wait without a run when the issue was parked in backlog after the deferral", async () => {
+    const { companyId, agentId, issueId } = await seedCompanyAgentAndIssue();
+    await seedSessionPolicy(companyId, 80);
+    currentQuota = quotaResults({ fiveHourUsedPercent: 85 });
+    const { runId } = await seedQueuedRun({ companyId, agentId, issueId, invocationSource: "assignment" });
+
+    await heartbeat.resumeQueuedRuns();
+    expect(await waitForCondition(async () => (await readRun(runId))?.status === "scheduled_retry")).toBe(true);
+    expect((await readRun(runId))?.resultJson).toMatchObject({ subscriptionWindowWait: { issueStatusAtWait: "in_progress" } });
+
+    // A queue manager parks the work while the wake waits, then the wait comes due.
+    await db.update(issues).set({ status: "backlog" }).where(eq(issues.id, issueId));
+    currentQuota = quotaResults({ fiveHourUsedPercent: 5 });
+    await db.update(heartbeatRuns).set({ scheduledRetryAt: new Date(Date.now() - 1_000) }).where(eq(heartbeatRuns.id, runId));
+
+    expect((await heartbeat.promoteDueScheduledRetries()).runIds).not.toContain(runId);
+    await heartbeat.resumeQueuedRuns();
+
+    const run = await readRun(runId);
+    expect(run).toMatchObject({ status: "cancelled", errorCode: "issue_parked" });
+    const issue = await db.select({ status: issues.status }).from(issues).where(eq(issues.id, issueId)).then((rows) => rows[0]);
+    expect(issue?.status).toBe("backlog");
+    const notes = await db.select().from(activityLog)
+      .where(and(eq(activityLog.entityId, issueId), eq(activityLog.action, "issue.parked_wake_due")));
+    expect(notes).toHaveLength(1);
+    expect(notes[0]).toMatchObject({ actorType: "system", agentId, runId,
+      details: expect.objectContaining({ issueStatusAtWait: "in_progress", scheduledRetryReason: "subscription_window_wait" }) });
+    expect(run?.startedAt).toBeNull();
+    // Check this run only: a slow run from an earlier test can still reach the shared mock.
+    const adapterCalls = mockAdapterExecute.mock.calls as unknown as Array<[{ runId: string }]>;
+    expect(adapterCalls.map(([input]) => input.runId)).not.toContain(runId);
+  });
+
+  it("still promotes a due wait whose issue was already in backlog when the wake was deferred", async () => {
+    const { companyId, agentId, issueId } = await seedCompanyAgentAndIssue();
+    await db.update(issues).set({ status: "backlog" }).where(eq(issues.id, issueId));
+    await seedSessionPolicy(companyId, 80);
+    currentQuota = quotaResults({ fiveHourUsedPercent: 85 });
+    const { runId } = await seedQueuedRun({ companyId, agentId, issueId, invocationSource: "assignment" });
+
+    await heartbeat.resumeQueuedRuns();
+    expect(await waitForCondition(async () => (await readRun(runId))?.status === "scheduled_retry")).toBe(true);
+    expect((await readRun(runId))?.resultJson).toMatchObject({ subscriptionWindowWait: { issueStatusAtWait: "backlog" } });
+
+    currentQuota = quotaResults({ fiveHourUsedPercent: 5 });
+    await db.update(heartbeatRuns).set({ scheduledRetryAt: new Date(Date.now() - 1_000) }).where(eq(heartbeatRuns.id, runId));
+    expect((await heartbeat.promoteDueScheduledRetries()).runIds).toContain(runId);
   });
 
   it("re-defers a promoted run when the window is still saturated, counting attempts", async () => {

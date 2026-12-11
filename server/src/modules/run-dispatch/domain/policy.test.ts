@@ -86,6 +86,32 @@ describe("decideScheduledRetryGate", () => {
     expect(decideScheduledRetryGate(facts, NOW)).toEqual({ allowed: true });
   });
 
+  it("drops a subscription wait that came due after the issue was parked in backlog", () => {
+    const facts: ScheduledRetryFacts = {
+      ...baseGateFacts(), issueStatus: "backlog", parkedSinceWait: { issueStatusAtWait: "todo" },
+    };
+    expect(decideScheduledRetryGate(facts, NOW)).toEqual({
+      allowed: false,
+      errorCode: "issue_parked",
+      issueId: "issue-1",
+      reason: expect.stringContaining("moved to backlog"),
+      details: { issueId: "issue-1", issueStatusAtWait: "todo", currentStatus: "backlog" },
+    });
+  });
+
+  it("keeps a backlog wake that was never parked", () => {
+    expect(decideScheduledRetryGate({ ...baseGateFacts(), issueStatus: "backlog", parkedSinceWait: null }, NOW))
+      .toEqual({ allowed: true });
+  });
+
+  it("reports a reassignment before a park", () => {
+    const facts: ScheduledRetryFacts = {
+      ...baseGateFacts(), issueStatus: "backlog", issueAssigneeAgentId: "agent-2",
+      parkedSinceWait: { issueStatusAtWait: "todo" },
+    };
+    expect(decideScheduledRetryGate(facts, NOW)).toMatchObject({ allowed: false, errorCode: "issue_reassigned" });
+  });
+
   it("allows a run when every rule passes", () => {
     expect(decideScheduledRetryGate(baseGateFacts(), NOW)).toEqual({
       allowed: true,

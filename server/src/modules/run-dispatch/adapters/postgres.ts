@@ -36,6 +36,7 @@ import { ISSUE_DISPOSITION_REPAIR_RETRY_REASON, isUuidLike } from "@paperclipai/
 import { withOperationAccountingTransaction } from "../../../services/accounting-transaction.js";
 import { lockBudgetAdmissionControls } from "../../../services/budget-admission-controls.js";
 import type { ActivityPublication } from "../../../services/activity-log.js";
+import { logActivity } from "../../../services/activity-log.js";
 import { parseObject } from "../../../adapters/utils.js";
 import { evaluateAgentInvokabilityFromDb } from "../../../services/agent-invokability.js";
 import { budgetService, budgetServiceInTransaction, recheckAdmittedRunBudgetReadOnly } from "../../../services/budgets.js";
@@ -109,7 +110,29 @@ type LoadGateFactsInput = {
   scheduledRetryReason: string | null;
   retryReasonOverride?: string | null;
   wakeupRequestId: string | null;
+  /** The run's result; a subscription-window wait records the issue status it was deferred from. */
+  resultJson?: unknown;
 };
+
+const SUBSCRIPTION_WINDOW_WAIT_REASON = "subscription_window_wait";
+
+/**
+ * A subscription-window wait that comes due on an issue moved to `backlog`
+ * after the wake was deferred must not check the work back out. A wake that
+ * was deferred while the issue was already in backlog keeps its normal path.
+ */
+function parkedSinceSubscriptionWait(
+  retryReason: string | null,
+  resultJson: unknown,
+  issueStatus: string,
+): { issueStatusAtWait: string } | null {
+  if (retryReason !== SUBSCRIPTION_WINDOW_WAIT_REASON || issueStatus !== "backlog") return null;
+  const issueStatusAtWait = readNonEmptyString(
+    parseObject(parseObject(resultJson).subscriptionWindowWait).issueStatusAtWait,
+  );
+  if (!issueStatusAtWait || issueStatusAtWait === "backlog") return null;
+  return { issueStatusAtWait };
+}
 type LoadGateFactsResult =
   | { agentFound: true; facts: ScheduledRetryFacts }
   | { agentFound: false; issueId: string | null };
@@ -416,6 +439,7 @@ export function createPostgresRunDispatchAdapter(
     if (!facts.issueFound) return { agentFound: true, facts };
 
     facts.issueStatus = issue.status;
+    facts.parkedSinceWait = parkedSinceSubscriptionWait(retryReason, input.resultJson, issue.status);
     facts.issueAssigneeAgentId = issue.assigneeAgentId;
     facts.issueExecutionRunId = issue.executionRunId;
     facts.issueCheckoutRunId = issue.checkoutRunId;
@@ -522,6 +546,7 @@ export function createPostgresRunDispatchAdapter(
         scheduledRetryReason: run.scheduledRetryReason,
         retryReasonOverride: input.retryReasonOverride,
         wakeupRequestId: run.wakeupRequestId,
+        resultJson: run.resultJson,
       },
       input.now,
     );
@@ -920,6 +945,7 @@ export function createPostgresRunDispatchAdapter(
           scheduledRetryReason: run.scheduledRetryReason,
           retryReasonOverride: run.scheduledRetryReason,
           wakeupRequestId: run.wakeupRequestId,
+          resultJson: run.resultJson,
         },
         now,
         tx,
@@ -971,6 +997,25 @@ export function createPostgresRunDispatchAdapter(
           issueId: gate.issueId,
           details: gate.details,
         });
+        if (cancelled.applied && gate.errorCode === "issue_parked" && gate.issueId) {
+          // The deferred wake came due while the work was parked. Leave a note on
+          // the issue so whoever parked it can decide when it runs.
+          await logActivity(tx as unknown as Db, {
+            companyId: run.companyId,
+            actorType: "system",
+            actorId: "run-dispatch",
+            action: "issue.parked_wake_due",
+            entityType: "issue",
+            entityId: gate.issueId,
+            agentId: run.agentId,
+            runId: run.id,
+            details: {
+              ...gate.details,
+              scheduledRetryReason: run.scheduledRetryReason,
+              scheduledRetryAt: run.scheduledRetryAt ? new Date(run.scheduledRetryAt).toISOString() : null,
+            },
+          }, publications);
+        }
         return cancelled.applied
           ? {
               outcome: {

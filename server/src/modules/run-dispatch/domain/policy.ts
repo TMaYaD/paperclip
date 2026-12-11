@@ -63,7 +63,8 @@ export type ScheduledRetryGateErrorCode =
   | "issue_paused"
   | "issue_dependencies_blocked"
   | "issue_disposition_repair_superseded"
-  | "issue_waiting_for_response";
+  | "issue_waiting_for_response"
+  | "issue_parked";
 
 export type GateDecision =
   | { allowed: true }
@@ -105,6 +106,12 @@ export type ScheduledRetryFacts = {
   dispositionRepair: DispositionRepairFacts | null;
   /** A conversation retry must wait for unresolved questions and approvals. */
   pendingResponse?: "interaction" | "approval" | null;
+  /**
+   * Set when a subscription-window wait came due on an issue that was moved to
+   * `backlog` after the wake was deferred. Someone parked the work on purpose,
+   * so the deferred wake must not check it back out.
+   */
+  parkedSinceWait?: { issueStatusAtWait: string } | null;
 };
 
 export type QueuedRunStalenessErrorCode =
@@ -361,6 +368,21 @@ export function decideScheduledRetryGate(
         issueId: facts.issueId,
         previousAssigneeAgentId: facts.runAgentId,
         currentAssigneeAgentId: facts.issueAssigneeAgentId,
+      },
+    };
+  }
+
+  if (facts.parkedSinceWait) {
+    return {
+      allowed: false,
+      reason:
+        "Subscription window wait came due, but the task was moved to backlog after the wake was deferred; no run started",
+      errorCode: "issue_parked",
+      issueId: facts.issueId,
+      details: {
+        issueId: facts.issueId,
+        issueStatusAtWait: facts.parkedSinceWait.issueStatusAtWait,
+        currentStatus: facts.issueStatus,
       },
     };
   }

@@ -488,6 +488,16 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
     };
   }
 
+  async function readIssueStatusForWait(run: typeof heartbeatRuns.$inferSelect) {
+    const issueId = readNonEmptyString(parseObject(run.contextSnapshot).issueId);
+    if (!issueId) return null;
+    const [row] = await db
+      .select({ status: issues.status })
+      .from(issues)
+      .where(and(eq(issues.id, issueId), eq(issues.companyId, run.companyId)));
+    return row?.status ?? null;
+  }
+
   /**
    * A queued run whose provider subscription window is saturated is not a
    * failure. Timer heartbeats recur on their own interval, so that tick is
@@ -545,11 +555,17 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
       previousStartedAt && !Number.isNaN(previousStartedAt.getTime()) ? previousStartedAt : now;
     const attempt = continuing ? (run.scheduledRetryAttempt ?? 0) + 1 : 1;
     const bound = boundSubscriptionWindowWait({ waitStartedAt, resumeAt: wait.resumeAt, now });
+    // The issue status when this wait began. When the wait comes due, the retry
+    // gate drops the wake if the issue has been parked in backlog since then.
+    const issueStatusAtWait = continuing && typeof previousWait.issueStatusAtWait === "string"
+      ? previousWait.issueStatusAtWait
+      : await readIssueStatusForWait(run);
     const waitSummary = {
       ...summary,
       resumeAt: bound.resumeAt.toISOString(),
       waitStartedAt: waitStartedAt.toISOString(),
       waitDeadline: bound.deadline.toISOString(),
+      ...(issueStatusAtWait ? { issueStatusAtWait } : {}),
     };
 
     if (bound.exhausted) {
