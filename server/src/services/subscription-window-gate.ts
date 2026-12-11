@@ -595,7 +595,7 @@ export function subscriptionWindowGateService(
   db: Db,
   deps: { readQuotaSnapshot?: QuotaSnapshotReader; readConnectionUsage?: ConnectionUsageReader } = {},
 ) {
-  const readConnectionUsage = deps.readConnectionUsage ?? createConnectionUsageReader(db, { readQuotaSnapshot: deps.readQuotaSnapshot });
+  const readConnectionUsage = deps.readConnectionUsage ?? createConnectionUsageReader(db, { readQuotaSnapshot: deps.readQuotaSnapshot, probeWithRun: true });
 
   async function listPolicies(input: {
     companyId: string;

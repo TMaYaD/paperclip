@@ -1,6 +1,6 @@
 import type { ProviderQuotaResult } from "@paperclipai/shared";
 import { codexQuotaObservations } from "./codex-quota-observations.js";
-import { claudeQuotaObservations, isFreshClaudeRunQuota } from "./claude-quota-observations.js";
+import { CLAUDE_RUN_QUOTA_TTL_MS, claudeQuotaObservations, isFreshClaudeRunQuota } from "./claude-quota-observations.js";
 import { redactDiagnosticText } from "@paperclipai/adapter-utils";
 import { listServerAdapters } from "../adapters/registry.js";
 import { logger } from "../middleware/logger.js";
@@ -62,7 +62,7 @@ export async function fetchCompanyQuotaWindows(db: Db, companyId: string, userId
         let credentialResolved = false;
         // A recent run on this account already reported its usage.
         const fromRun = latestAccountUsage(sharedKey);
-        if (fromRun && isFreshClaudeRunQuota(fromRun, QUOTA_SNAPSHOT_TTL_MS)) {
+        if (fromRun && isFreshClaudeRunQuota(fromRun, CLAUDE_RUN_QUOTA_TTL_MS)) {
           return { ...base, ok: true, windows: fromRun.windows, capturedAt: fromRun.observedAt!, observedAt: fromRun.observedAt };
         }
         // Every reader of this account backs off together after a 429; while it
@@ -225,7 +225,7 @@ export async function fetchAllQuotaWindows(): Promise<ProviderQuotaResult[]> {
         if (passive) return passive;
       }
       if (adapter.type === "claude_local") {
-        const passive = claudeQuotaObservations.read(QUOTA_SNAPSHOT_TTL_MS);
+        const passive = claudeQuotaObservations.read(CLAUDE_RUN_QUOTA_TTL_MS);
         if (passive) return passive;
       }
       return adapter.getQuotaWindows!();
@@ -337,7 +337,7 @@ export function createQuotaSnapshotReader(options: {
   const read: QuotaSnapshotReader = async (input = {}) => {
     const now = input.now ?? new Date();
     const expiredPassive = cached?.results.some((row) => (row.source === "codex-run-stream" || row.source === "claude-run-stream") && (
-      now.getTime() - (parseObservedAt(row) ?? 0) >= ttlMs ||
+      now.getTime() - (parseObservedAt(row) ?? 0) >= (row.source === "claude-run-stream" ? CLAUDE_RUN_QUOTA_TTL_MS : ttlMs) ||
       row.windows.some((window) => window.resetsAt && Date.parse(window.resetsAt) <= now.getTime())
     ));
     if (cached && !expiredPassive && now.getTime() < refreshAt) return cached;

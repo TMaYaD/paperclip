@@ -166,3 +166,51 @@ describe("account usage backoff", () => {
     expect(noteAccountRateLimited(key, 0)).toBe(RATE_LIMIT_BACKOFF_MIN_MS);
   });
 });
+
+describe("usage read with a minimal Claude run", () => {
+  const MINUTE = 60_000;
+  const start = Date.parse("2026-12-11T06:00:00.000Z");
+  const fromRun = (at: number) => ({
+    provider: "anthropic", source: "claude-run-stream", ok: true, observedAt: new Date(at).toISOString(),
+    windows: [{ key: "seven_day", label: "week", usedPercent: 42, resetsAt: "2026-12-13T10:00:00.000Z", valueLabel: null }],
+  });
+  const refused = vi.fn(async () => usage({ status: "error", errorCode: "rate_limited", message: "limited" }));
+
+  it("probes when the endpoint refuses, then reuses the reading for ten minutes", async () => {
+    let now = start;
+    const readRunUsage = vi.fn(async () => ({ connectionId: CONNECTION, grantId: "g", result: fromRun(now) }));
+    const read = createConnectionUsageReader(null, { readUsage: refused, readRunUsage, now: () => now });
+
+    expect(await read("co", CONNECTION, "g")).toMatchObject({ ok: true, source: "claude-run-stream" });
+    now += 9 * MINUTE;
+    expect(await read("co", CONNECTION, "g")).toMatchObject({ ok: true, source: "claude-run-stream" });
+    expect(readRunUsage).toHaveBeenCalledTimes(1);
+    now += 2 * MINUTE;
+    await read("co", CONNECTION, "g");
+    expect(readRunUsage).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not probe while a real run's reading is fresh, or when the endpoint answers", async () => {
+    const readRunUsage = vi.fn(async () => null);
+    recordAccountUsage(accountUsageKey(CONNECTION, "g"), fromRun(start), start);
+    const afterRun = createConnectionUsageReader(null, { readUsage: refused, readRunUsage, now: () => start + 9 * MINUTE });
+    expect(await afterRun("co", CONNECTION, "g")).toMatchObject({ ok: true });
+
+    resetAccountUsageObservations();
+    const answering = createConnectionUsageReader(null, {
+      readUsage: async () => usage({ limits: [entry(604800, 10)] }), readRunUsage, now: () => start,
+    });
+    expect(await answering("co", CONNECTION, "g")).toMatchObject({ ok: true });
+    expect(readRunUsage).not.toHaveBeenCalled();
+  });
+
+  it("does not retry a probe that reported nothing until the ten minutes pass", async () => {
+    let now = start;
+    const readRunUsage = vi.fn(async () => ({ connectionId: CONNECTION, grantId: "g", result: null }));
+    const read = createConnectionUsageReader(null, { readUsage: refused, readRunUsage, now: () => now });
+    expect((await read("co", CONNECTION, "g"))?.ok).toBe(false);
+    now += 5 * MINUTE;
+    expect((await read("co", CONNECTION, "g"))?.ok).toBe(false);
+    expect(readRunUsage).toHaveBeenCalledTimes(1);
+  });
+});

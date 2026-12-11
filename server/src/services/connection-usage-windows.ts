@@ -7,6 +7,8 @@ import {
 } from "@paperclipai/shared";
 import type { Db } from "@paperclipai/db";
 import { aiConnectionService } from "./ai-connections.js";
+import { CLAUDE_RUN_QUOTA_TTL_MS, isFreshClaudeRunQuota } from "./claude-quota-observations.js";
+import { logger } from "../middleware/logger.js";
 import {
   accountRateLimitedUntil,
   accountUsageKey,
@@ -52,6 +54,10 @@ export function usageToQuotaResult(usage: AiConnectionUsage): ProviderQuotaResul
 }
 
 const inFlight = new Map<string, Promise<ProviderQuotaResult | null>>();
+/** When each account was last probed with a run, whether or not it answered. */
+const runProbes = new Map<string, number>();
+
+type RunUsage = { connectionId: string; grantId: string; result: ProviderQuotaResult | null };
 
 export type ConnectionUsageReader = (companyId: string, key: string, grantId?: string | null) => Promise<ProviderQuotaResult | null>;
 
@@ -78,6 +84,12 @@ function staleOrNull(last: ProviderQuotaResult | undefined, maxStaleMs: number, 
 export function createConnectionUsageReader(usageDb: Db | null, deps: {
   readQuotaSnapshot?: QuotaSnapshotReader;
   readUsage?: (companyId: string, connectionId: string, grantId?: string | null) => Promise<AiConnectionUsage | null>;
+  /**
+   * Allow a minimal model request when the usage endpoint gives no fresh answer.
+   * It costs tokens, so only the dispatch gate, which has a run waiting, sets it.
+   */
+  probeWithRun?: boolean;
+  readRunUsage?: (companyId: string, connectionId: string, grantId?: string | null) => Promise<RunUsage | null>;
   ttlMs?: number;
   maxStaleMs?: number;
   now?: () => number;
@@ -85,10 +97,13 @@ export function createConnectionUsageReader(usageDb: Db | null, deps: {
   const readSnapshot = deps.readQuotaSnapshot ?? readSharedQuotaSnapshot;
   const readUsage = deps.readUsage
     ?? (usageDb ? (companyId: string, connectionId: string, grantId?: string | null) => aiConnectionService(usageDb).budgetUsage(companyId, connectionId, grantId) : null);
+  const readRunUsage = deps.readRunUsage
+    ?? (deps.probeWithRun && usageDb ? (companyId: string, connectionId: string, grantId?: string | null) => aiConnectionService(usageDb).budgetRunUsage(companyId, connectionId, grantId) : null);
+  const probed = deps.readRunUsage ? new Map<string, number>() : runProbes;
   const ttlMs = deps.ttlMs ?? QUOTA_SNAPSHOT_TTL_MS;
   const maxStaleMs = deps.maxStaleMs ?? QUOTA_SNAPSHOT_MAX_STALE_MS;
   const clock = deps.now ?? Date.now;
-  const pending = deps.readUsage ? new Map<string, Promise<ProviderQuotaResult | null>>() : inFlight;
+  const pending = deps.readUsage || deps.readRunUsage ? new Map<string, Promise<ProviderQuotaResult | null>>() : inFlight;
   return async (companyId, key, grantId) => {
     const parsed = parseConnectionBudgetKey(key);
     if (!parsed) return null;
@@ -100,14 +115,14 @@ export function createConnectionUsageReader(usageDb: Db | null, deps: {
     const shared = grantId ? latestAccountUsage(accountUsageKey(connectionId, grantId)) : latestAccountUsage({ connectionId });
     const now = clock();
     const sharedAt = shared?.observedAt ? new Date(shared.observedAt).getTime() : NaN;
-    if (shared && Number.isFinite(sharedAt) && now - sharedAt < ttlMs) return shared;
-    const limitedUntil = grantId ? accountRateLimitedUntil(accountUsageKey(connectionId, grantId), now) : connectionRateLimitedUntil(connectionId, now);
-    if (limitedUntil) return staleOrNull(shared, maxStaleMs, now, "The provider rate limited the usage check.", true);
+    if (shared && Number.isFinite(sharedAt) && (now - sharedAt < ttlMs || isFreshClaudeRunQuota(shared, CLAUDE_RUN_QUOTA_TTL_MS, now))) return shared;
     if (!readUsage) return staleOrNull(shared, maxStaleMs, now, "Usage not read in this context");
     const cacheKey = `${companyId}:${connectionId}:${grantId ?? ""}`;
     const existing = pending.get(cacheKey);
     if (existing) return existing;
-    const read = (async () => {
+    const poll = async () => {
+      const limitedUntil = grantId ? accountRateLimitedUntil(accountUsageKey(connectionId, grantId), now) : connectionRateLimitedUntil(connectionId, now);
+      if (limitedUntil) return staleOrNull(shared, maxStaleMs, now, "The provider rate limited the usage check.", true);
       let usage: AiConnectionUsage | null = null;
       try { usage = await readUsage(companyId, connectionId, grantId); }
       catch { usage = null; }
@@ -122,6 +137,30 @@ export function createConnectionUsageReader(usageDb: Db | null, deps: {
         return staleOrNull(shared, maxStaleMs, clock(), result.error ?? "The provider rate limited the usage check.", true);
       }
       return staleOrNull(shared, maxStaleMs, clock(), result?.error ?? "Usage refresh failed") ?? result;
+    };
+    const probe = async (): Promise<ProviderQuotaResult | null> => {
+      if (!readRunUsage || clock() - (probed.get(cacheKey) ?? -Infinity) < CLAUDE_RUN_QUOTA_TTL_MS) return null;
+      if (probed.size >= 500) probed.delete(probed.keys().next().value!);
+      probed.set(cacheKey, clock());
+      try {
+        const usage = await readRunUsage(companyId, connectionId, grantId);
+        if (!usage) return null;
+        if (!usage.result) {
+          logger.warn({ companyId, connectionId }, "Minimal Claude run reported no subscription usage");
+          return null;
+        }
+        recordAccountUsage(accountUsageKey(usage.connectionId, usage.grantId), usage.result, clock());
+        logger.info({ companyId, connectionId }, "Read subscription usage with a minimal Claude run");
+        return usage.result;
+      } catch {
+        logger.warn({ companyId, connectionId }, "Minimal Claude run for subscription usage failed");
+        return null;
+      }
+    };
+    const read = (async () => {
+      const polled = await poll();
+      if (polled?.ok && !polled.stale) return polled;
+      return await probe() ?? polled;
     })().finally(() => pending.delete(cacheKey));
     if (pending.size >= 500 && !pending.has(cacheKey)) pending.delete(pending.keys().next().value!);
     pending.set(cacheKey, read);
