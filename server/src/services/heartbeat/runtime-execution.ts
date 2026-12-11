@@ -58,6 +58,8 @@ import { heartbeatRuns, nativeRunFinalizations, workspaceOperations } from "@pap
 import { conflict } from "../../errors.js";
 import { getStartupTraceContext } from "../../instrumentation.js";
 import { logger } from "../../middleware/logger.js";
+import { describeDatabaseErrorCause } from "../database-lock-conflict.js";
+import { hasRequestedReassignmentStop, STOP_CLEANUP_FAILURE_KEY, type StopCleanupFailure } from "../run-cancellation.js";
 import {
   buildNativeProviderEnvironment,
   executePaperclipNativeSession,
@@ -348,6 +350,17 @@ export async function executeHeartbeatRuntime(db: Db, input: HeartbeatRuntimeExe
       expectedBranchName,
     });
     return { workspaceRecord, inspection };
+  };
+  // A Stop is requested when the adapter's abort signal fired, or when an
+  // issue reassignment recorded its Stop on the run before killing the process.
+  const describeCleanupFailureAfterRequestedStop = async (error: unknown): Promise<StopCleanupFailure | null> => {
+    const stopRequested = executionControl.controller.signal.aborted
+      || hasRequestedReassignmentStop(await getRun(run.id).catch(() => null));
+    if (!stopRequested) return null;
+    const cause = describeDatabaseErrorCause(error);
+    const message = identityRedactor.redact(cause?.message ?? (error instanceof Error ? error.message : String(error)));
+    return { phase: "workspace_finalize", message: message.slice(0, 512),
+      ...(cause?.code ? { databaseErrorCode: cause.code } : {}), recordedAt: new Date().toISOString() };
   };
   const recordWorkspaceFinalize = async (
     status: "succeeded" | "failed",
@@ -1093,7 +1106,26 @@ export async function executeHeartbeatRuntime(db: Db, input: HeartbeatRuntimeExe
       }, completeWorkspace));
       if (!owned.acquired) throw new NativeWorkspaceFinalizationBusyError();
     } else {
-      await completeWorkspace();
+      try {
+        await completeWorkspace();
+      } catch (finalizeErr) {
+        const stopCleanupFailure = nativeRuntimeResolution.kind === "legacy"
+          ? await describeCleanupFailureAfterRequestedStop(finalizeErr) : null;
+        if (!stopCleanupFailure) throw finalizeErr;
+        // The provider process was stopped on purpose and has exited. Its
+        // finalize bookkeeping failed, but there is no unverified provider
+        // work to protect: settle the requested cancellation and keep the
+        // failure as a warning. Dependents stay gated on a failed finalize.
+        logger.warn({ err: finalizeErr, cause: describeDatabaseErrorCause(finalizeErr), runId: run.id },
+          "workspace finalization failed after a requested stop; settling the run as cancelled");
+        await Promise.resolve(onLog("stderr",
+          `[paperclip] workspace finalization failed after the run was stopped: ${stopCleanupFailure.message}\n`)).catch(() => undefined);
+        await recordWorkspaceFinalize("failed", { errorMessage: stopCleanupFailure.message, afterRequestedStop: true })
+          .catch((recordErr: unknown) => logger.warn({ err: recordErr, cause: describeDatabaseErrorCause(recordErr), runId: run.id },
+            "failed to record workspace_finalize=failed after a requested stop; dependents may remain gated"));
+        adapterResult = { ...adapterResult,
+          resultJson: { ...adapterResult.resultJson, [STOP_CLEANUP_FAILURE_KEY]: stopCleanupFailure } };
+      }
     }
   } catch (adapterErr) {
     if (adapterErr instanceof NativeCancellationPendingRecoveryError) {

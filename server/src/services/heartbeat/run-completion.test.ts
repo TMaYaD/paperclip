@@ -661,6 +661,48 @@ describe.skipIf(!support.supported && !process.env.PAPERCLIP_TEST_DATABASE_URL)(
       source: "operator", expected: true, initiator: { type: "user", id: "operator-1" }, reason: "Stopped from the board" } } });
   });
 
+  it("settles a reassignment Stop whose workspace finalize failed as the requested cancellation", async () => {
+    // The process was killed by the reassignment and exited; only the finalize
+    // bookkeeping insert lost a lock conflict with the Stop.
+    const f = await fixture({ resultJson: { executionCancellation: { state: "requested" }, reassignmentStopRequested: true } });
+    const stopCleanupFailure = { phase: "workspace_finalize", message: "deadlock detected", databaseErrorCode: "40P01",
+      recordedAt: new Date().toISOString() };
+    Object.assign(f.input.adapterResult, { exitCode: null, signal: "SIGTERM", errorMessage: "Process terminated",
+      resultJson: { stopCleanupFailure } });
+    await f.completion.completeRun(f.input);
+    expect(await read(f.run.id)).toMatchObject({ status: "cancelled", errorCode: "issue_reassigned",
+      error: "Cancelled before issue reassignment", resultJson: { stopCleanupFailure, reassignmentStopRequested: true,
+        cancellation: { source: "control_plane", expected: true, reason: "Cancelled before issue reassignment" } } });
+    expect(f.deps.finalizeAgentStatus).toHaveBeenCalledWith(f.agent.id, "cancelled", expect.any(String), expect.any(Object));
+  });
+
+  it("does not turn an ordinary run with a stray cleanup warning into a cancellation", async () => {
+    const f = await fixture({ runtimeMode: "native" });
+    Object.assign(f.input.adapterResult, { exitCode: 1, errorMessage: "Provider failed",
+      resultJson: { stopCleanupFailure: { phase: "workspace_finalize", message: "x", recordedAt: new Date().toISOString() } } });
+    await f.completion.completeRun(f.input);
+    expect(await read(f.run.id)).toMatchObject({ status: "failed", errorCode: "adapter_failed" });
+  });
+
+  it("settles a failure after a reassignment Stop as the cancellation and keeps the failure as a warning", async () => {
+    const f = await fixture({ resultJson: { executionCancellation: { state: "requested" }, reassignmentStopRequested: true } });
+    const insertFailure = new Error("Failed query: insert into \"workspace_operations\" ...",
+      { cause: Object.assign(new Error("deadlock detected"), { code: "40P01" }) });
+    await f.completion.failRun(f.failure(insertFailure));
+    expect(await read(f.run.id)).toMatchObject({ status: "cancelled", errorCode: "issue_reassigned",
+      error: "Cancelled before issue reassignment", resultJson: {
+        stopCleanupFailure: { phase: "execution", databaseErrorCode: "40P01",
+          message: expect.stringContaining("Failed query: insert into \"workspace_operations\"") },
+        cancellation: { source: "control_plane", expected: true } } });
+  });
+
+  it("still fails a run without a requested Stop when its cleanup fails", async () => {
+    const f = await fixture();
+    await f.completion.failRun(f.failure(new Error("Failed query: insert into \"workspace_operations\" ...")));
+    expect(await read(f.run.id)).toMatchObject({ status: "failed", errorCode: "adapter_failed" });
+    expect((await read(f.run.id)).resultJson?.stopCleanupFailure).toBeUndefined();
+  });
+
   it("does not publish or overwrite a conflicting terminal transition that wins the compare-and-set", async () => {
     const f = await fixture();
     const write = f.deps.setRunStatusIfRunning.getMockImplementation()!;

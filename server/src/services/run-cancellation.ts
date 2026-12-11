@@ -109,6 +109,8 @@ export function cancellationResultJson(run: Run, status: string, patch?: Run["re
     } else if (code === "server_shutdown_interrupted") {
       cancellation = { source: "shutdown", expected: true, initiator: { type: "system" },
         reason: "Server shutdown interrupted execution", recordedAt: new Date().toISOString() };
+    } else if (hasRequestedReassignmentStop({ errorCode: code, resultJson: result })) {
+      cancellation = requestedRunCancellation(result, REASSIGNMENT_STOP_REASON);
     } else if (result.cancelledByActorType || result.cancelledByUserId || result.interruptedByActorType || result.queuedCommentInterruptQueueId) {
       cancellation = requestedRunCancellation(result, error ?? run.error ?? "Execution stopped");
     } else {
@@ -164,4 +166,34 @@ export function isUnexpectedRunCancellation(run: Run): boolean {
   return run.status === "cancelled" && Boolean(run.startedAt) &&
     !(bootstrap?.kind === "bootstrap" && bootstrap.providerWorkStarted === false) &&
     readRunCancellation(run.resultJson)?.expected !== true;
+}
+
+/** Stop requested by an issue reassignment, recorded on the run before its
+ * process is killed (or by the Stop's terminal write). */
+export function hasRequestedReassignmentStop(run: Pick<Run, "errorCode" | "resultJson"> | null | undefined): boolean {
+  return Boolean(run) && (run!.errorCode === "issue_reassigned"
+    || run!.resultJson?.reassignmentStopRequested === true
+    || run!.resultJson?.reassignmentStopConfirmed === true);
+}
+
+export const REASSIGNMENT_STOP_REASON = "Cancelled before issue reassignment";
+
+/** Result key for a host cleanup step that failed after a Stop was requested.
+ * The run settles as the requested cancellation and keeps this as a warning. */
+export const STOP_CLEANUP_FAILURE_KEY = "stopCleanupFailure";
+
+export interface StopCleanupFailure {
+  phase: "workspace_finalize" | "execution";
+  message: string;
+  databaseErrorCode?: string;
+  recordedAt: string;
+}
+
+export function readStopCleanupFailure(result: Run["resultJson"] | undefined): StopCleanupFailure | null {
+  const value = result?.[STOP_CLEANUP_FAILURE_KEY];
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const entry = value as Record<string, unknown>;
+  return typeof entry.message === "string" && typeof entry.recordedAt === "string"
+    && (entry.phase === "workspace_finalize" || entry.phase === "execution")
+    ? entry as unknown as StopCleanupFailure : null;
 }

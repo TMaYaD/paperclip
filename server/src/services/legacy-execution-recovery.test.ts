@@ -139,3 +139,20 @@ it("recognizes only an unclaimed pre-dispatch review wait receipt", () => {
     { resultJson: { ...run.resultJson, workspaceRestoreFailure: "restore_unsafe_archive" } },
   ]) expect(isPreDispatchReviewWait({ ...run, ...patch })).toBe(false);
 });
+
+it("does not hold a reassignment Stop whose only failure was workspace-finalize bookkeeping", () => {
+  const stopCleanupFailure = { phase: "workspace_finalize", message: "deadlock detected", databaseErrorCode: "40P01",
+    recordedAt: "2026-12-08T11:17:28.750Z" };
+  const run = { runtimeMode: "legacy", status: "cancelled", errorCode: "issue_reassigned",
+    resultJson: { reassignmentStopRequested: true, stopCleanupFailure } };
+  expect(legacyExecutionNeedsReconciliation(run)).toBe(false);
+  // Without the Stop, the warning, or with a failure during execution, the
+  // outcome of provider actions stays unknown and keeps its hold.
+  expect(legacyExecutionNeedsReconciliation({ ...run, status: "failed" })).toBe(true);
+  expect(legacyExecutionNeedsReconciliation({ ...run, errorCode: "cancelled", resultJson: { stopCleanupFailure } })).toBe(true);
+  expect(legacyExecutionNeedsReconciliation({ ...run, resultJson: { reassignmentStopRequested: true } })).toBe(true);
+  expect(legacyExecutionNeedsReconciliation({ ...run, resultJson: { reassignmentStopRequested: true,
+    stopCleanupFailure: { ...stopCleanupFailure, phase: "execution" } } })).toBe(true);
+  expect(legacyExecutionNeedsReconciliation({ ...run, resultJson: { ...run.resultJson,
+    workspaceRestoreFailure: "restore_unsafe_archive" } })).toBe(true);
+});

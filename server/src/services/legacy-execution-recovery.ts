@@ -31,6 +31,7 @@ import { isSupersededConversationRun } from "./agent-conversations.js";
 import { issueService } from "./issues.js";
 import { isInterruptedNativePreparation, isInterruptedNativePreparationCandidate } from "./cancelled-native-startup.js";
 import { hasVerifiedWorkspaceRepair } from "./workspace-recovery-receipt.js";
+import { hasRequestedReassignmentStop, readStopCleanupFailure } from "./run-cancellation.js";
 
 type Run = typeof heartbeatRuns.$inferSelect;
 export const LEGACY_RECOVERY_CAUSE = "legacy_execution_requires_reconciliation";
@@ -80,6 +81,11 @@ export function legacyExecutionNeedsReconciliation(
   // A fresh model turn cannot repair or verify unrestored files.
   if (run.resultJson?.workspaceRestoreFailure === "restore_unsafe_archive" || hasRequiredWorkspaceRecovery(run.resultJson)) return true;
   if (isSuppressedLegacyDispositionDispatch(run)) return false;
+  // An issue reassignment stopped this process on purpose and the adapter saw
+  // it exit; only the host's workspace-finalize bookkeeping failed afterwards.
+  // There is no unverified provider action to hold for the board.
+  if (run.status === "cancelled" && hasRequestedReassignmentStop(run)
+      && readStopCleanupFailure(run.resultJson)?.phase === "workspace_finalize") return false;
   // A fresh conversation turn lets the agent decide what remains. The retry
   // scheduler, not an action-outcome hold, owns the automatic attempt limit.
   if (hasConversationContinuationPolicy(run.resultJson)) return false;
