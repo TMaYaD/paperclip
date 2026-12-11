@@ -112,10 +112,15 @@ export function isAiRoutingCompatible(
       "pi_local",
       "hermes_local",
     ].includes(harness);
+  // Pi speaks all three gateway protocols through a custom models.json provider.
+  if (harness === "pi_local") return true;
   if (route.protocol === "responses") return harness === "codex_local";
   if (route.protocol === "messages") return harness === "claude_local";
   return ["opencode_local", "hermes_local"].includes(harness);
 }
+
+/** The custom provider name Pi and OpenCode use for a gateway or local route. */
+export const AI_ROUTING_CUSTOM_PROVIDER = "paperclip";
 export function aiRoutingBaseUrl(
   route: AiProviderRouting,
   harness: string,
@@ -130,8 +135,8 @@ export function aiRoutingModel(
   harness: string,
   model: string,
 ): string {
-  if (!model || (harness !== "opencode_local" && !(harness === "pi_local" && route.kind === "openrouter"))) return model;
-  const prefix = route.kind === "openrouter" ? "openrouter" : "paperclip";
+  if (!model || (harness !== "opencode_local" && harness !== "pi_local")) return model;
+  const prefix = route.kind === "openrouter" ? "openrouter" : AI_ROUTING_CUSTOM_PROVIDER;
   return model.startsWith(`${prefix}/`) ? model : `${prefix}/${model}`;
 }
 

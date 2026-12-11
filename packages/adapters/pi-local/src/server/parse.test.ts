@@ -1,5 +1,23 @@
 import { describe, expect, it } from "vitest";
-import { parsePiJsonl, isPiUnknownSessionError } from "./parse.js";
+import { parsePiJsonl, isPiProviderQuotaError, isPiUnknownSessionError } from "./parse.js";
+
+describe("isPiProviderQuotaError", () => {
+  it.each([
+    '429 {"type":"error","error":{"type":"rate_limit_error","message":"Token Plan usage limit reached: Upgrade your Token Plan or purchase Credits for more usage. (2056)"}}',
+    "You exceeded your current quota, please check your plan and billing details.",
+    "Insufficient credits to complete this request.",
+  ])("recognises an exhausted quota: %s", (text) => {
+    expect(isPiProviderQuotaError(text)).toBe(true);
+  });
+
+  it.each([
+    '429 {"type":"error","error":{"type":"rate_limit_error","message":"Number of request tokens has exceeded your per-minute rate limit"}}',
+    "Overloaded",
+    "Pi exhausted automatic retries without producing a response.",
+  ])("leaves short rate limits and other failures alone: %s", (text) => {
+    expect(isPiProviderQuotaError(text)).toBe(false);
+  });
+});
 
 describe("parsePiJsonl", () => {
   it("parses agent lifecycle and messages", () => {

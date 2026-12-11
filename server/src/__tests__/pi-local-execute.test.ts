@@ -46,7 +46,84 @@ process.exit(0);
   await fs.chmod(commandPath, 0o755);
 }
 
+// Lists models from the managed models.json, as Pi does for custom providers,
+// and fails each prompt with MiniMax's plan-exhausted error.
+async function writeGatewayPiCommand(commandPath: string, envDumpPath: string): Promise<void> {
+  const script = `#!/usr/bin/env node
+const fs = require("node:fs");
+const path = require("node:path");
+const dir = process.env.PI_CODING_AGENT_DIR;
+const providers = dir ? JSON.parse(fs.readFileSync(path.join(dir, "models.json"), "utf8")).providers : {};
+if (process.argv.includes("--list-models")) {
+  console.error("provider  model");
+  for (const [name, provider] of Object.entries(providers)) for (const model of provider.models || []) console.error(name + "  " + model.id);
+  process.exit(0);
+}
+fs.writeFileSync(${JSON.stringify(envDumpPath)}, JSON.stringify(process.env));
+const message = '429 {"type":"error","error":{"type":"rate_limit_error","message":"Token Plan usage limit reached: Upgrade your Token Plan or purchase Credits for more usage. (2056)"}}';
+console.log(JSON.stringify({ type: "agent_start" }));
+console.log(JSON.stringify({ type: "message_end", message: { role: "assistant", content: [], stopReason: "error", errorMessage: message } }));
+console.log(JSON.stringify({ type: "agent_end", messages: [] }));
+process.exit(0);
+`;
+  await fs.writeFile(commandPath, script, "utf8");
+  await fs.chmod(commandPath, 0o755);
+}
+
 describe("pi_local execute", () => {
+  it("runs a gateway provider from models.json, keeps its key out of the child env, and reports an exhausted plan as provider_quota", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-pi-gateway-"));
+    const workspace = path.join(root, "workspace");
+    const commandPath = path.join(root, "pi");
+    const envDumpPath = path.join(root, "env.json");
+    await fs.mkdir(workspace, { recursive: true });
+    await writeGatewayPiCommand(commandPath, envDumpPath);
+    const providers = JSON.stringify({
+      paperclip: {
+        baseUrl: "https://api.minimax.io/anthropic",
+        api: "anthropic-messages",
+        apiKey: "sk-gateway-fixture",
+        authHeader: true,
+        models: [{ id: "MiniMax-M3.1-Flash", name: "MiniMax-M3.1-Flash" }],
+      },
+    });
+    const config = {
+      command: commandPath,
+      cwd: workspace,
+      model: "paperclip/MiniMax-M3.1-Flash",
+      promptTemplate: "Keep working.",
+      env: { PAPERCLIP_PI_PROVIDERS: providers },
+    };
+    const previousHome = process.env.HOME;
+    process.env.HOME = root;
+    try {
+      const probe = await testEnvironment({ companyId: "company-1", adapterType: "pi_local", config });
+      expect(probe.checks.map((check) => check.code)).toContain("pi_model_configured");
+
+      const result = await execute({
+        runId: "run-pi-gateway-quota",
+        agent: { id: "agent-1", companyId: "company-1", name: "Pi Agent", adapterType: "pi_local", adapterConfig: {} },
+        runtime: { sessionId: null, sessionParams: null, sessionDisplayId: null, taskKey: null },
+        config,
+        context: {},
+        authToken: "run-jwt-token",
+        onLog: async () => {},
+      });
+
+      expect(result.exitCode).toBe(1);
+      expect(result.errorCode).toBe("provider_quota");
+      expect(result.errorFamily).toBe("provider_quota");
+      const childEnv = JSON.parse(await fs.readFile(envDumpPath, "utf8")) as Record<string, string>;
+      expect(childEnv).not.toHaveProperty("PAPERCLIP_PI_PROVIDERS");
+      expect(JSON.stringify(childEnv)).not.toContain("sk-gateway-fixture");
+      expect(childEnv.PI_CODING_AGENT_DIR).toBeTruthy();
+    } finally {
+      if (previousHome === undefined) delete process.env.HOME;
+      else process.env.HOME = previousHome;
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("fails the run when Pi exhausts automatic retries despite exiting 0", async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-pi-execute-"));
     const workspace = path.join(root, "workspace");

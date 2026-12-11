@@ -716,8 +716,39 @@ credentials belong to the connection; the model belongs to the agent.
 | Claude legacy and Claude New Runner (ACPX) | OpenRouter; custom/local Anthropic Messages; Bedrock API key |
 | OpenCode legacy and New Runner | OpenRouter; custom/local Chat Completions |
 | Pi legacy and New Runner | OpenRouter; native OpenAI, Anthropic, and Google API keys with a matching `provider/model` |
+| Pi legacy only | Custom/local Anthropic Messages, Chat Completions and Responses endpoints, with `paperclip/<model>` |
 | Hermes local | OpenRouter; custom/local Chat Completions |
 | Gemini CLI, Grok | Their native API connections; custom routes are not advertised |
+
+### Pi custom endpoints (2026-12-11)
+
+A Pi agent on the legacy runner can use a Messages API, Chat Completions API,
+Responses API or local endpoint connection. The run projects the connection into
+`PAPERCLIP_PI_PROVIDERS` as one Pi provider named `paperclip`, with the endpoint,
+Pi API (`anthropic-messages`, `openai-completions` or `openai-responses`), key
+and the selected model plus the connection's listed models. A Messages
+connection with Bearer authentication sets Pi's `authHeader`; Pi 1.8 then sends
+the key both as `Authorization: Bearer` and as `x-api-key`. The agent's model is
+`paperclip/<gateway model id>`.
+
+The Pi adapter writes that provider to a private `models.json`, for runs and for
+local environment tests, and removes `PAPERCLIP_PI_PROVIDERS` from the Pi process
+environment, so the key does not reach Pi's shell tool through its environment.
+Models carry only their IDs and names: Pi sends no thinking or effort settings,
+so the endpoint's model defaults apply. Pi also applies its defaults for unknown
+models: a 128,000-token context window and 16,384 output tokens. A model that
+counts thinking toward output, such as MiniMax M3.1-Flash and M4, can therefore
+end a very long turn early. Pi records no list-price cost for these models. A key Pi would read as a reference (it
+contains `$`, starts with `!`, or looks like a variable name) is refused.
+
+The New Runner's Pi path is not offered these connections yet: it forwards Pi
+credentials by environment name and records the provider configuration in its
+recovery identity, and that path has not been qualified with a gateway.
+
+A failed Pi run whose provider error reports an exhausted plan or quota (for
+example "usage limit", "exceeded your current quota" or "insufficient credits")
+is recorded as `provider_quota`, so Paperclip waits for the window instead of
+treating it as a generic adapter failure. Short per-minute rate limits are not.
 
 Migration `0306` adds Google to both account-default provider constraints. Local
 Gemini connections seed the API-key auth choice in their disposable home before
@@ -725,7 +756,7 @@ environment probes and task execution. The settings file contains no credential.
 
 OpenClaw Gateway, Hermes Gateway, Claude Managed, AWS AgentCore, Process, HTTP,
 and legacy `acpx_local` are excluded: external agents retain their own model
-configuration, and `acpx_local` is retired. Cursor/Copilot custom routing, Pi custom gateways and Bedrock,
+configuration, and `acpx_local` is retired. Cursor/Copilot custom routing, Pi custom gateways on the New Runner and Bedrock,
 Vertex, ambient AWS identity, arbitrary authentication headers, and automatic
 catalog discovery for custom gateways are not part of this implementation.
 

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { aiProviderRoutingSchema, aiRoutingHarness, isAiRoutingCompatible, type AiProviderRouting } from "./ai-provider-routing.js";
+import { AI_ROUTING_CUSTOM_PROVIDER, aiProviderRoutingSchema, aiRoutingHarness, isAiRoutingCompatible, type AiProviderRouting } from "./ai-provider-routing.js";
 
 /** Runtime authentication is a separate transport, never a tool or channel. */
 export const connectionPurposeTransportSchema = z.discriminatedUnion(
@@ -126,18 +126,30 @@ export function isAiConnectionCompatible(
   runnerProvider?: unknown,
   acpxAgent?: unknown,
 ): boolean {
+  // Pi gateway routes are projected for the Pi adapter only; the New Runner's Pi
+  // path has not been qualified with a gateway provider yet.
+  const nativeRunner = adapterType === "paperclip_runner";
   adapterType = aiRoutingHarness(adapterType, runnerProvider, acpxAgent);
   // Antigravity uses its own Google runtime sign-in or a Gemini API key.
   // Tool OAuth and API-compatible endpoints cannot authenticate this harness.
   if (adapterType === "antigravity_runtime") return requirement.provider === "google"
     && (requirement.method === "api_key" || requirement.method === "subscription")
     && !("routing" in requirement && requirement.routing);
-  if ("routing" in requirement && requirement.routing) return requirement.method === "api_key" && isAiRoutingCompatible(requirement.routing, adapterType);
+  if ("routing" in requirement && requirement.routing) {
+    if (adapterType === "pi_local" && nativeRunner && requirement.routing.kind !== "openrouter") return false;
+    return requirement.method === "api_key" && isAiRoutingCompatible(requirement.routing, adapterType);
+  }
   // A fixed binding contains identity only. The service checks authoritative
   // connection metadata before resolving credentials or running the harness.
-  if (adapterType === "pi_local") return (requirement.method === "api_key" || ("mode" in requirement && requirement.mode === "responsible_user"))
-    && ["openrouter", "openai", "anthropic", "google"].includes(requirement.provider)
-    && typeof model === "string" && model.startsWith(`${requirement.provider}/`);
+  if (adapterType === "pi_local") {
+    // A chosen gateway account carries its routing in the connection, which the
+    // service checks; its models use the gateway provider prefix.
+    if (!nativeRunner && "mode" in requirement && requirement.mode !== "responsible_user" && requirement.method === "api_key"
+      && typeof model === "string" && model.startsWith(`${AI_ROUTING_CUSTOM_PROVIDER}/`)) return true;
+    return (requirement.method === "api_key" || ("mode" in requirement && requirement.mode === "responsible_user"))
+      && ["openrouter", "openai", "anthropic", "google"].includes(requirement.provider)
+      && typeof model === "string" && model.startsWith(`${requirement.provider}/`);
+  }
   if ("mode" in requirement && requirement.mode !== "responsible_user" && requirement.method === "api_key")
     return ["claude_local", "codex_local", "opencode_local", "hermes_local", "gemini_local", "grok_local", "copilot_runtime"].includes(adapterType);
   const methods = AI_CONNECTION_CAPABILITIES[requirement.provider].methods;

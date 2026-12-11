@@ -22,6 +22,7 @@ import {
   resolveAdapterExecutionTargetCwd,
 } from "@paperclipai/adapter-utils/execution-target";
 import { discoverPiModelsCached } from "./models.js";
+import { preparePiRuntimeConfig } from "./runtime-config.js";
 import { parsePiJsonl } from "./parse.js";
 import { SANDBOX_INSTALL_COMMAND } from "../index.js";
 
@@ -81,6 +82,26 @@ function buildPiModelDiscoveryFailureCheck(message: string): AdapterEnvironmentC
 }
 
 export async function testEnvironment(
+  ctx: AdapterEnvironmentTestContext,
+): Promise<AdapterEnvironmentTestResult> {
+  // Probe local custom providers (PAPERCLIP_PI_PROVIDERS, including managed AI
+  // gateway connections) through the same private models.json a run uses. A
+  // remote probe has no shipped config, so its hello probe reports any gap.
+  if (ctx.executionTarget?.kind === "remote") return runEnvironmentTest(ctx);
+  const config = parseObject(ctx.config);
+  const env = Object.fromEntries(
+    Object.entries(parseObject(config.env)).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
+  );
+  const prepared = await preparePiRuntimeConfig({ env });
+  if (!prepared.agentConfigDir) return runEnvironmentTest(ctx);
+  try {
+    return await runEnvironmentTest({ ...ctx, config: { ...config, env: prepared.env } });
+  } finally {
+    await prepared.cleanup();
+  }
+}
+
+async function runEnvironmentTest(
   ctx: AdapterEnvironmentTestContext,
 ): Promise<AdapterEnvironmentTestResult> {
   const checks: AdapterEnvironmentCheck[] = [];

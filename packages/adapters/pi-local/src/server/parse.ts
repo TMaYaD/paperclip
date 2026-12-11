@@ -29,6 +29,17 @@ function extractTextContent(content: string | Array<{ type: string; text?: strin
     .join("");
 }
 
+// Plan or account exhaustion, not a short rate limit: Paperclip parks the work
+// until the window resets instead of retrying it now. Examples: MiniMax "Token
+// Plan usage limit reached", OpenAI "You exceeded your current quota".
+const PI_PROVIDER_QUOTA_RE =
+  /\busage limit\b|\bquota (?:exceeded|reached|exhausted)\b|\bexceeded your (?:current )?quota\b|\binsufficient (?:quota|credits?|balance)\b/i;
+
+/** Whether a failed Pi run's provider error reports an exhausted usage quota. */
+export function isPiProviderQuotaError(text: string): boolean {
+  return PI_PROVIDER_QUOTA_RE.test(text);
+}
+
 export function parsePiJsonl(stdout: string) {
   return createPiJsonlParser()(stdout);
 }
