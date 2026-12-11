@@ -478,7 +478,8 @@ describeEmbeddedPostgres("heartbeat subscription window wait", () => {
       details: expect.objectContaining({ issueStatusAtWait: "in_progress", scheduledRetryReason: "subscription_window_wait" }) });
     expect(run?.startedAt).toBeNull();
     // Check this run only: a slow run from an earlier test can still reach the shared mock.
-    expect(mockAdapterExecute.mock.calls.map(([input]) => (input as { runId?: string }).runId)).not.toContain(runId);
+    const adapterCalls = mockAdapterExecute.mock.calls as unknown as Array<[{ runId: string }]>;
+    expect(adapterCalls.map(([input]) => input.runId)).not.toContain(runId);
   });
 
   it("still promotes a due wait whose issue was already in backlog when the wake was deferred", async () => {
