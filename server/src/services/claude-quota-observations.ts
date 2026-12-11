@@ -3,6 +3,16 @@ import type { ProviderQuotaResult, QuotaWindow } from "@paperclipai/shared";
 /** `source` of a usage reading taken from a Claude run rather than the usage endpoint. */
 export const CLAUDE_RUN_QUOTA_SOURCE = "claude-run-stream";
 
+/**
+ * How long a reading from a run stands in for a usage request. Longer than the
+ * polling TTL: it costs nothing while agents run, and when they are idle a new
+ * one costs a model request.
+ */
+export const CLAUDE_RUN_QUOTA_TTL_MS = (() => {
+  const configured = Number.parseInt(process.env.PAPERCLIP_CLAUDE_RUN_QUOTA_TTL_MS ?? "", 10);
+  return configured > 0 ? configured : 10 * 60_000;
+})();
+
 const WINDOWS = [
   { key: "five_hour", label: "Current session" },
   { key: "seven_day", label: "Current week (all models)" },

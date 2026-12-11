@@ -1,4 +1,6 @@
 import { notifyLoginSessionChanged } from "./login-cleanup-notifications.js";
+import { probeClaudeRunQuota } from "@paperclipai/adapter-claude-local/server";
+import { normalizeClaudeQuotaObservation } from "./claude-quota-observations.js";
 import type { ConnectionManagementContext } from "./connection-management.js";
 import { WORKSPACE_RESTORE_LOCK_TIMEOUT_CODE } from "@paperclipai/adapter-utils/workspace-restore-merge";
 import { withAccountHomeSecretMutationLock } from "@paperclipai/adapter-codex-local/server";
@@ -254,6 +256,22 @@ export function aiConnectionService(db: Db) {
     const active = candidates.filter((row) => row.grant.status === "active");
     const row = active.find((candidate) => candidate.grant.kind === "organization") ?? active[0] ?? candidates[0];
     return row ? usageForRow(row) : null;
+  }
+  /**
+   * Usage of a Claude subscription connection read with a minimal model request,
+   * for credentials the usage endpoint will not answer. Costs a few hundred
+   * tokens, so only the dispatch gate asks for it.
+   */
+  async function budgetRunUsage(companyId: string, connectionId: string, grantId?: string | null) {
+    const candidates = (await rows(companyId)).filter((row) => row.connection.id === connectionId && (!grantId || row.grant.id === grantId));
+    const active = candidates.filter((row) => row.grant.status === "active");
+    const row = active.find((candidate) => candidate.grant.kind === "organization") ?? active[0];
+    if (!row || !row.connection.enabled || row.connection.status !== "active" || row.connection.healthStatus !== "ok") return null;
+    const metadata = aiConnectionMetadataSchema.safeParse(row.connection.config.ai);
+    if (!metadata.success || metadata.data.provider !== "anthropic" || metadata.data.method !== "subscription" || metadata.data.routing) return null;
+    const info = await probeClaudeRunQuota(await credential(row));
+    const result = info ? normalizeClaudeQuotaObservation({ info, observedAt: new Date().toISOString() }) : null;
+    return { connectionId: row.connection.id, grantId: row.grant.id, result };
   }
   async function usageForRow(row: Awaited<ReturnType<typeof rows>>[number], parsed?: AiConnectionMetadata): Promise<AiConnectionUsage> {
     let metadata = parsed;
@@ -1290,5 +1308,5 @@ export function aiConnectionService(db: Db) {
       return [{ ...row, summary }];
     });
   }
-  return { list, selectDecision, selectFastResponse, selectImageGeneration, selectPromptInjectionPrevention, quotaAccounts, budgetUsage, subscriptionAccounts: (companyId: string, userId: string) => quotaAccounts(companyId, userId, true), refreshQuotaCredential, select, credential, runtimeCredential, probeUsage, accountIdentity, save, setDefault, membership, markAuthenticationFailed };
+  return { list, selectDecision, selectFastResponse, selectImageGeneration, selectPromptInjectionPrevention, quotaAccounts, budgetUsage, budgetRunUsage, subscriptionAccounts: (companyId: string, userId: string) => quotaAccounts(companyId, userId, true), refreshQuotaCredential, select, credential, runtimeCredential, probeUsage, accountIdentity, save, setDefault, membership, markAuthenticationFailed };
 }

@@ -31,6 +31,7 @@ export {
   fetchWithTimeout,
   claudeConfigDir,
 } from "./quota.js";
+export { probeClaudeRunQuota, parseClaudeRunQuota, CLAUDE_RUN_QUOTA_PROBE_ARGS } from "./run-quota-probe.js";
 // The Claude `setup-token` login parser. It reads the interactive login output
 // and returns the authorization URL and the browser-code prompt, or the minted
 // OAuth token from the success record. Both functions fail closed and keep every

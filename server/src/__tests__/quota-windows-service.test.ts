@@ -27,7 +27,7 @@ describe("fetchAllQuotaWindows", () => {
     const claude = vi.fn().mockResolvedValue({ ...passive, source: "anthropic-oauth" });
     vi.mocked(listServerAdapters).mockReturnValue([{ type: "claude_local", getQuotaWindows: claude }] as never);
     expect((await fetchAllQuotaWindows())[0]).toEqual(passive);
-    expect(read).toHaveBeenCalledWith(120_000);
+    expect(read).toHaveBeenCalledWith(600_000);
     expect(claude).not.toHaveBeenCalled();
     read.mockReturnValue(null);
     expect((await fetchAllQuotaWindows())[0].source).toBe("anthropic-oauth");
