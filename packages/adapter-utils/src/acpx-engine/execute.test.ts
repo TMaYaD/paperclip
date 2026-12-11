@@ -1783,6 +1783,52 @@ describe("shared ACPX engine runtime behavior", () => {
     });
   });
 
+  it.each([
+    ["claude_local", 1],
+    ["codex_local", 0],
+  ])("relays Claude quota only for the Claude adapter (%s)", async (adapterType, calls) => {
+    const quota = { five_hour: { utilization: 0.08, resetsAt: 1796982000 }, seven_day: { utilization: 0.73, resetsAt: 1797156000 } };
+    const onProviderQuotaObserved = vi.fn(async () => {});
+    const root = await makeTempRoot();
+    const execute = createAcpxEngineExecutor({
+      createRuntime: () => ({
+        ensureSession: async () => ({
+          backendSessionId: "backend-session",
+          agentSessionId: "agent-session",
+          runtimeSessionName: "runtime-session",
+        }),
+        startTurn: () => ({
+          events: (async function* () {
+            yield { type: "status", text: "usage", tag: "claude_rate_limits", rateLimits: quota };
+            yield { type: "done", stopReason: "end_turn" };
+          })(),
+          result: Promise.resolve({ status: "completed", stopReason: "end_turn" }),
+          cancel: async () => {},
+        }),
+        close: async () => {},
+      }) as never,
+    });
+
+    const result = await execute({
+      runId: "run-claude-quota",
+      agent: { id: "agent-1", companyId: "company-1", adapterType },
+      runtime: {},
+      config: { agent: "custom", agentCommand: "node ./fake-acp.js", stateDir: path.join(root, "state") },
+      context: {},
+      onLog: async () => {},
+      onMeta: async () => {},
+      onProviderQuotaObserved,
+    } as never);
+
+    expect(result.exitCode).toBe(0);
+    expect(onProviderQuotaObserved).toHaveBeenCalledTimes(calls);
+    if (calls) {
+      expect(onProviderQuotaObserved).toHaveBeenCalledWith({
+        kind: "claude_rate_limits", info: quota, observedAt: expect.any(String),
+      });
+    }
+  });
+
   it.each(["failed", "cancelled"] as const)("keeps %s in-stream usage provisional without a final receipt", async (status) => {
     const root = await makeTempRoot();
     const stateDir = path.join(root, "state");

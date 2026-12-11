@@ -276,7 +276,7 @@ export interface AdapterExecutionContext {
   onEvent?: (event: AdapterRuntimeEvent) => Promise<void>;
   /** Provider quota metadata from a running transport; never credentials or model output. */
   onProviderQuotaObserved?: (observation: {
-    kind: "codex_rate_limits";
+    kind: "codex_rate_limits" | "claude_rate_limits";
     info: Record<string, unknown>;
     observedAt: string;
   }) => Promise<void>;

@@ -1,5 +1,6 @@
 import type { ProviderQuotaResult } from "@paperclipai/shared";
 import { codexQuotaObservations } from "./codex-quota-observations.js";
+import { claudeQuotaObservations, isFreshClaudeRunQuota } from "./claude-quota-observations.js";
 import { redactDiagnosticText } from "@paperclipai/adapter-utils";
 import { listServerAdapters } from "../adapters/registry.js";
 import { logger } from "../middleware/logger.js";
@@ -59,6 +60,11 @@ export async function fetchCompanyQuotaWindows(db: Db, companyId: string, userId
       const sharedKey = accountUsageKey(row.connection.id, row.grant.id);
       const result = trackIdleWork((async (): Promise<ProviderQuotaResult> => {
         let credentialResolved = false;
+        // A recent run on this account already reported its usage.
+        const fromRun = latestAccountUsage(sharedKey);
+        if (fromRun && isFreshClaudeRunQuota(fromRun, QUOTA_SNAPSHOT_TTL_MS)) {
+          return { ...base, ok: true, windows: fromRun.windows, capturedAt: fromRun.observedAt!, observedAt: fromRun.observedAt };
+        }
         // Every reader of this account backs off together after a 429; while it
         // does, show the last good read instead of probing again.
         if (accountRateLimitedUntil(sharedKey)) {
@@ -218,6 +224,10 @@ export async function fetchAllQuotaWindows(): Promise<ProviderQuotaResult[]> {
         const passive = await codexQuotaObservations.read(QUOTA_SNAPSHOT_TTL_MS).catch(() => null);
         if (passive) return passive;
       }
+      if (adapter.type === "claude_local") {
+        const passive = claudeQuotaObservations.read(QUOTA_SNAPSHOT_TTL_MS);
+        if (passive) return passive;
+      }
       return adapter.getQuotaWindows!();
     })())),
   );
@@ -326,7 +336,7 @@ export function createQuotaSnapshotReader(options: {
 
   const read: QuotaSnapshotReader = async (input = {}) => {
     const now = input.now ?? new Date();
-    const expiredPassive = cached?.results.some((row) => row.source === "codex-run-stream" && (
+    const expiredPassive = cached?.results.some((row) => (row.source === "codex-run-stream" || row.source === "claude-run-stream") && (
       now.getTime() - (parseObservedAt(row) ?? 0) >= ttlMs ||
       row.windows.some((window) => window.resetsAt && Date.parse(window.resetsAt) <= now.getTime())
     ));
@@ -376,7 +386,7 @@ export function createQuotaSnapshotReader(options: {
       ...cached,
       results: [...cached.results.filter((row) => row.provider !== result.provider), result],
     };
-    // Do not postpone other providers' refreshes when Codex is active.
+    // Do not postpone other providers' refreshes when one provider has active runs.
   };
   return read;
 }

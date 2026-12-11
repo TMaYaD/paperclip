@@ -78,6 +78,8 @@ import { createLocalAgentJwt } from "../../agent-auth-jwt.js";
 import { parseObject, asNumber } from "../../adapters/utils.js";
 import { codexQuotaObservations } from "../codex-quota-observations.js";
 import { observeQuotaResult } from "../quota-windows.js";
+import { claudeQuotaObservations, normalizeClaudeQuotaObservation, usesHostClaudeLogin } from "../claude-quota-observations.js";
+import { accountUsageKey, recordAccountUsage } from "../account-usage-observations.js";
 import { NativeRunnerOwnershipUnverifiedError } from "../native-runtime/native-runner-ownership.js";
 import {
   ensureGitWorktreeBranchCoherent,
@@ -258,7 +260,20 @@ export async function executeHeartbeatRuntime(db: Db, input: HeartbeatRuntimeExe
   };
   const { identityRedactor, appendIdentityRedactedLog, onLog, onAdapterEvent, onAdapterMeta } = input.output;
   const onProviderQuotaObserved: AdapterExecutionContext["onProviderQuotaObserved"] = async (observation) => {
-    if (observation.kind !== "codex_rate_limits") return;
+    if (observation.kind === "claude_rate_limits") {
+      const result = normalizeClaudeQuotaObservation(observation);
+      if (!result) return;
+      if (managedAiRuntime) {
+        // File the reading under the connection whose credential the run used.
+        const { provider, method, connectionId, grantId } = managedAiRuntime.attribution;
+        if (provider !== "anthropic" || method !== "subscription" || managedAiRuntime.config.managedAiRouting) return;
+        recordAccountUsage(accountUsageKey(connectionId, grantId), result);
+      } else if (executionTarget?.kind !== "remote" && usesHostClaudeLogin(parseObject(resolvedConfig.env))) {
+        claudeQuotaObservations.observe(result);
+        observeQuotaResult(result);
+      }
+      return;
+    }
     const env = parseObject(resolvedConfig.env);
     const codexHome = readNonEmptyString(env.CODEX_HOME);
     // Never guess which isolated/remote account produced a notification.

@@ -5267,12 +5267,16 @@ export function createAcpxEngineExecutor(deps: AcpxEngineExecutorOptions = {}) {
               // segment while updates must not create extra boundaries.
               flushOutputSegment();
             }
-            if (event.type === "status" && event.tag === "codex_rate_limits") {
+            const quotaKind = event.type !== "status" ? null
+              : event.tag === "codex_rate_limits" ? "codex_rate_limits" as const
+              : event.tag === "claude_rate_limits" ? "claude_rate_limits" as const : null;
+            if (quotaKind) {
               const info = (event as Record<string, unknown>).rateLimits;
-              if (ctx.agent.adapterType === "codex_local" && info && typeof info === "object" && !Array.isArray(info)) {
+              const quotaAdapter = quotaKind === "codex_rate_limits" ? "codex_local" : "claude_local";
+              if (ctx.agent.adapterType === quotaAdapter && info && typeof info === "object" && !Array.isArray(info)) {
                 try {
                   await ctx.onProviderQuotaObserved?.({
-                    kind: "codex_rate_limits", info: info as Record<string, unknown>, observedAt: new Date().toISOString(),
+                    kind: quotaKind, info: info as Record<string, unknown>, observedAt: new Date().toISOString(),
                   });
                 } catch {
                   // Quota collection must not fail an otherwise healthy run.
