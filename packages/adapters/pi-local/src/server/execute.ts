@@ -56,7 +56,7 @@ import {
   sanitizeInheritedPaperclipEnv,
 } from "@paperclipai/adapter-utils/server-utils";
 import { shellQuote } from "@paperclipai/adapter-utils/ssh";
-import { isPiUnknownSessionError, parsePiJsonl, createPiJsonlParser } from "./parse.js";
+import { isPiProviderQuotaError, isPiUnknownSessionError, parsePiJsonl, createPiJsonlParser } from "./parse.js";
 import { createPiStdoutCompactor, resolvePiStdoutLogMode } from "./stdout-compaction.js";
 import { ensurePiModelConfiguredAndAvailable } from "./models.js";
 import { preparePiRuntimeConfig } from "./runtime-config.js";
@@ -342,6 +342,9 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
   const localAgentConfigDir = preparedRuntimeConfig.agentConfigDir ?? "";
   if (localAgentConfigDir) {
     env.PI_CODING_AGENT_DIR = localAgentConfigDir;
+    // The managed models.json carries the providers; keep their raw JSON, which
+    // can hold a gateway key, out of the environment Pi's shell tool inherits.
+    delete env.PAPERCLIP_PI_PROVIDERS;
   }
   let attributionExtension: Awaited<ReturnType<typeof preparePiOpenRouterExtension>> | undefined;
   try {
@@ -839,6 +842,8 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       const parsedError = attempt.parsed.errors.find((error) => error.trim().length > 0) ?? "";
       const effectiveExitCode = (rawExitCode ?? 0) === 0 && parsedError ? 1 : rawExitCode;
       const fallbackErrorMessage = parsedError || stderrLine || `Pi exited with code ${rawExitCode ?? -1}`;
+      const providerQuota = (effectiveExitCode ?? 0) !== 0 && !attempt.proc.errorCode
+        && isPiProviderQuotaError([...attempt.parsed.errors, attempt.proc.stderr].join("\n"));
 
       return {
         exitCode: effectiveExitCode,
@@ -850,7 +855,8 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         // Forward the transport-level error code from the run-disposition seam.
         // A lost duplex control channel surfaces the typed `duplex_channel_lost`
         // code; every other result carries no code here.
-        errorCode: attempt.proc.errorCode ?? null,
+        errorCode: attempt.proc.errorCode ?? (providerQuota ? "provider_quota" : null),
+        errorFamily: providerQuota ? "provider_quota" : null,
         usage: {
           inputTokens: attempt.parsed.usage.inputTokens,
           outputTokens: attempt.parsed.usage.outputTokens,

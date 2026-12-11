@@ -1,9 +1,46 @@
 import { OPENROUTER_ATTRIBUTION_HEADERS, isOpenRouterUrl, openRouterClaudeHeaders, openRouterCodexHeaders } from "@paperclipai/shared/openrouter-attribution";
 import {
+  AI_ROUTING_CUSTOM_PROVIDER,
   aiRoutingBaseUrl,
   aiRoutingModel,
   type AiProviderRouting,
 } from "@paperclipai/shared";
+import { unprocessable } from "../errors.js";
+
+const PI_GATEWAY_APIS = {
+  messages: "anthropic-messages",
+  chat: "openai-completions",
+  responses: "openai-responses",
+} as const;
+
+/**
+ * One Pi models.json provider for a gateway or local route. Pi has no base-URL
+ * flag, so the endpoint, protocol and key travel in PAPERCLIP_PI_PROVIDERS and the
+ * Pi adapter writes them to a private models.json. Models carry only their IDs
+ * and names: Pi sends no thinking settings, so the gateway model's default applies,
+ * and uses its own default context and output limits.
+ */
+function piGatewayProvider(route: AiProviderRouting, baseUrl: string, credential: string, modelId: string) {
+  const api = PI_GATEWAY_APIS[route.protocol as keyof typeof PI_GATEWAY_APIS];
+  if (!api) throw unprocessable("Pi does not support this connection's protocol", { code: "ai_connection_incompatible" });
+  // Pi reads `$NAME`, a leading `!` and bare variable names in apiKey as references,
+  // not literals. Refuse such keys instead of sending a different credential.
+  if (route.auth !== "none" && (/\$/.test(credential) || credential.trimStart().startsWith("!") || /^[A-Z_][A-Z0-9_]*$/.test(credential)))
+    throw unprocessable("This connection's key has a format Pi cannot use as a literal key", { code: "ai_connection_incompatible" });
+  const models = new Map<string, string>();
+  if (modelId) models.set(modelId, modelId);
+  for (const model of route.models) if (!models.has(model.id) || model.label) models.set(model.id, model.label ?? model.id);
+  return {
+    baseUrl,
+    api,
+    // Pi requires a key to list a provider's models; an endpoint without auth ignores it.
+    apiKey: route.auth === "none" ? "paperclip-no-auth" : credential,
+    // Pi always sends x-api-key on Anthropic Messages; authHeader adds the Bearer
+    // token that a Bearer-authenticated connection expects.
+    ...(api === "anthropic-messages" && route.auth === "bearer" ? { authHeader: true } : {}),
+    models: [...models].map(([id, name]) => ({ id, name })),
+  };
+}
 
 /** Projects one authoritative connection into an isolated harness environment. */
 export function managedProviderRouting(
@@ -44,6 +81,11 @@ export function managedProviderRouting(
     }
   } else if (harness === "pi_local" && route.kind === "openrouter") {
     env.OPENROUTER_API_KEY = credential;
+    config.model = aiRoutingModel(route, harness, model);
+  } else if (harness === "pi_local") {
+    const prefix = `${AI_ROUTING_CUSTOM_PROVIDER}/`;
+    const id = model.startsWith(prefix) ? model.slice(prefix.length) : model;
+    env.PAPERCLIP_PI_PROVIDERS = JSON.stringify({ [AI_ROUTING_CUSTOM_PROVIDER]: piGatewayProvider(route, baseUrl, credential, id) });
     config.model = aiRoutingModel(route, harness, model);
   } else if (harness === "opencode_local") {
     const provider = route.kind === "openrouter" ? "openrouter" : "paperclip";

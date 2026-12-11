@@ -80,6 +80,8 @@ describe("preparePiRuntimeConfig", () => {
 
     expect(await readModelsJson(agentConfigDir)).toEqual({ providers });
     expect(prepared.notes.some((n) => n.includes("tensorix"))).toBe(true);
+    // The literal key now lives in models.json, not in the child environment.
+    expect(prepared.env).not.toHaveProperty("PAPERCLIP_PI_PROVIDERS");
 
     await prepared.cleanup();
     cleanupPaths.delete(agentConfigDir);

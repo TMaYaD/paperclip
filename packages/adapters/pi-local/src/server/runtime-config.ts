@@ -149,9 +149,12 @@ export async function preparePiRuntimeConfig(input: {
     throw err;
   }
 
+  // models.json now holds the providers, which may carry a literal key. Keep the
+  // raw JSON out of the Pi process environment that its shell tool inherits.
+  const { PAPERCLIP_PI_PROVIDERS: _materialized, ...childEnv } = input.env;
   return {
     env: {
-      ...input.env,
+      ...childEnv,
       PI_CODING_AGENT_DIR: agentConfigDir,
     },
     notes: [
