@@ -8,13 +8,13 @@ import { issuesApi } from "../api/issues";
 import { useOptionalToastActions } from "../context/ToastContext";
 import { invalidateAttentionRecordViews } from "../lib/attention-record-views";
 import { taskRetryNotStartedReason } from "../hooks/useTaskRetry";
-import { createUuid } from "../lib/uuid";
 import { queryKeys } from "../lib/queryKeys";
 import { cn, formatCents } from "../lib/utils";
 import { DecisionCardFooter } from "./DecisionCardFooter";
 import { NeedsYouPanel, NeedsYouPanelNote, NeedsYouPanelRow } from "./coordinator/NeedsYouCardKit";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
+import { createUuid } from "@/lib/uuid";
 
 /**
  * Inline verbs for the cards whose server actions now work in place (PAP-749

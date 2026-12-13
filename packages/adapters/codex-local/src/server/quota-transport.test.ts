@@ -2,6 +2,7 @@ import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { acpxProviderQuotaEvent } from "@paperclipai/adapter-utils/acpx-engine/provider-quota-events";
 const require = createRequire(import.meta.url);
 
 // Exercise the installed patched functions without starting a provider or
@@ -31,9 +32,12 @@ describe("installed Codex ACP quota bridge", () => {
     const runtime = fs.readFileSync(runtimeRequire.resolve("acpx/runtime"), "utf8");
     const parserBody = functionBody(runtime, "function statusUpdateEvent(tag, payload) {", "\nfunction clientOperationEvent(");
     const parse = new Function("tag", "payload", "isRecord", "resolveStatusTextForTag", parserBody.slice(0, parserBody.lastIndexOf("}")));
-    const event = parse("session_info_update", wire, (v: unknown) => !!v && typeof v === "object" && !Array.isArray(v), () => null);
-    expect(event).toMatchObject({ type: "status", tag: "codex_rate_limits", rateLimits: { limitId: "codex", primary: { usedPercent: 12, windowDurationMins: 10080 }, secondary: null } });
+    // The patched ACPX forwards `_meta`; Paperclip allowlists the quota windows.
+    const event = parse("session_info_update", wire, (v: unknown) => !!v && typeof v === "object" && !Array.isArray(v), () => "session updated");
+    expect(event).toMatchObject({ type: "status", tag: "session_info_update" });
+    const quota = acpxProviderQuotaEvent(event);
+    expect(quota).toEqual({ kind: "codex_rate_limits", info: { limitId: "codex", primary: { usedPercent: 12, windowDurationMins: 10080, resetsAt: 1790502487 }, secondary: null } });
     expect(JSON.stringify(wire)).not.toContain("secret-marker");
-    expect(JSON.stringify(event)).not.toContain("secret-marker");
+    expect(JSON.stringify(quota)).not.toContain("secret-marker");
   });
 });

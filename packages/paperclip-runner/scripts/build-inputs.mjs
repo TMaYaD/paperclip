@@ -3,7 +3,7 @@
 // nothing it depends on has changed.
 //
 // server's `prepare:runner-vendor` runs the Runner's full `build`, because a
-// standalone `pnpm --filter @paperclipai/server build` (the Dockerfile's path)
+// standalone `pnpm --filter @paperclipai/server build`
 // must produce a current vendored Runner on its own. Inside `pnpm -r build`
 // the same command has just built the Runner a few seconds earlier, and the
 // rebuild cost 12-16s on the CI Build job's critical path (six master runs,
@@ -165,7 +165,7 @@ function prunePendingRecords(packageRoot, buildId, now) {
  */
 export function expectedBuildOutputs(packageRoot, platform = process.platform) {
   const executable = platform === "win32" ? "paperclip-runnerd.exe" : "paperclip-runnerd";
-  // Fork: scripts/build-runner-binary.mjs skips the native binary on hosts
+  // Fork: scripts/build-native-runner-binary.mjs skips the native binary on hosts
   // without cargo and leaves this marker; such a build is still complete.
   const binarySkipped = process.env.PAPERCLIP_RUNNER_REQUIRE_BINARY !== "1"
     && existsSync(path.join(packageRoot, "dist", "bin", ".paperclip-runnerd-skipped"));

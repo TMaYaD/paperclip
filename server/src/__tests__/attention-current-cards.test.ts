@@ -49,8 +49,7 @@ const TOOL_ACTION = {
   previewMarkdown: "Create the calendar event.",
   argumentsSummaryJson: "{}",
   argumentsHash: "fixture-arguments",
-  // The fork requires an expiry on tool-action payloads.
-  expiresAt: "2999-01-01T00:00:00.000Z",
+  expiresAt: null,
 } satisfies RequestConfirmationToolActionPayload;
 
 const DAY = 86_400_000;

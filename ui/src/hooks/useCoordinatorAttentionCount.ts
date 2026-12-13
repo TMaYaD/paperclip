@@ -2,20 +2,23 @@ import { useEffect } from "react";
 import { queryKeys } from "@/lib/queryKeys";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { attentionApi } from "@/api/attention";
+import { useCoordinatorWorkspaceEnabled } from "./useCoordinatorWorkspaceEnabled";
 import { coordinatorAttentionQueryKey, coordinatorAttentionSummaryQueryKey, coordinatorAttentionTasksQueryKey } from "@/lib/coordinator-attention";
 import { useLocation } from "@/lib/router";
 
 /** Navigation never starts a full-feed read. Reuse it on pages that own one;
  * elsewhere desktop and mobile navigation share the same count-only read. */
 export function useCoordinatorAttentionCount(companyId: string | null | undefined, enabled = true) {
+  const { userId } = useCoordinatorWorkspaceEnabled();
   const location = useLocation();
+  const canRead = enabled && !!companyId && !!userId;
   const feedPage = location.pathname.endsWith("/decisions");
   const taskPage = location.pathname.endsWith("/issues") && new URLSearchParams(location.search).get("view") === "needs_attention";
-  const attention = useQuery({ queryKey: coordinatorAttentionQueryKey(companyId!),
-    queryFn: () => attentionApi.list(companyId!, { all: true }), enabled: false });
-  const summary = useQuery({ queryKey: coordinatorAttentionSummaryQueryKey(companyId!),
-    queryFn: () => attentionApi.summary(companyId!), enabled: enabled && !!companyId && !feedPage && !taskPage });
-  const tasks = useQuery({ queryKey: coordinatorAttentionTasksQueryKey(companyId!),
+  const attention = useQuery({ queryKey: coordinatorAttentionQueryKey(companyId!, userId, "mine"),
+    queryFn: () => attentionApi.list(companyId!, { all: true, view: "mine" }), enabled: false });
+  const summary = useQuery({ queryKey: coordinatorAttentionSummaryQueryKey(companyId!, userId),
+    queryFn: () => attentionApi.summary(companyId!), enabled: canRead && !feedPage && !taskPage });
+  const tasks = useQuery({ queryKey: coordinatorAttentionTasksQueryKey(companyId!, userId),
     queryFn: () => attentionApi.taskIndex(companyId!), enabled: false });
   // These are three projections of the same company/person count. Keep the
   // newest known count during route changes, including an explicit fresh zero.
@@ -27,7 +30,7 @@ export function useCoordinatorAttentionCount(companyId: string | null | undefine
       || b.dataUpdatedAt - a.dataUpdatedAt)[0]?.data;
   const nextSnoozeAt = latest?.nextSnoozeAt;
   useEffect(() => {
-    if (!enabled || !companyId || !nextSnoozeAt) return;
+    if (!canRead || !companyId || !nextSnoozeAt) return;
     // One deadline per viewer. A hidden tab catches up on focus.
     const due = Date.parse(nextSnoozeAt);
     let timer: number;
@@ -38,6 +41,6 @@ export function useCoordinatorAttentionCount(companyId: string | null | undefine
     };
     schedule();
     return () => window.clearTimeout(timer);
-  }, [enabled, companyId, nextSnoozeAt, queryClient]);
-  return latest?.totalCount ?? 0;
+  }, [canRead, companyId, nextSnoozeAt, queryClient]);
+  return canRead ? latest?.deskBadgeCount ?? 0 : 0;
 }

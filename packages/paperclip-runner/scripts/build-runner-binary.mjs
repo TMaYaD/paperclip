@@ -1,56 +1,52 @@
-#!/usr/bin/env node
-// Build and stage the native `paperclip-runnerd` binary when a Rust toolchain
-// is available.
-//
-// A managed `paperclipai install --ref` builds the whole workspace on the
-// target host. Hosts that only run the control plane (for example a headless
-// Mac with no cargo) cannot compile the runner binary, and the binary they
-// would get from the npm release is a Linux ELF that cannot execute there
-// anyway. Skipping the native build on such hosts keeps the vendored runner
-// JavaScript (which the server does import) building and shipping.
-//
-// Set PAPERCLIP_RUNNER_REQUIRE_BINARY=1 to turn a missing toolchain back into
-// a hard failure (release CI should do this).
-import { spawnSync } from "node:child_process";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { stageRunnerBinary } from "./stage-runner-binary.mjs";
 
-const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const cargo = process.env.CARGO?.trim() || "cargo";
-// Tells the build-inputs stamp (scripts/build-inputs.mjs) that this build
-// deliberately has no native binary, so the build still records as current.
-const skippedMarker = path.join(packageRoot, "dist", "bin", ".paperclip-runnerd-skipped");
+export const RELEASE_ARTIFACTS_VARIABLE = "PAPERCLIP_RELEASE_RUNNER_ARTIFACTS_DIR";
 
-const probe = spawnSync(cargo, ["--version"], { stdio: "ignore" });
-if (probe.error || probe.status !== 0) {
-  const message = `[paperclip-runner] ${cargo} is not available; the paperclip-runnerd native binary will not be built.`;
-  if (process.env.PAPERCLIP_RUNNER_REQUIRE_BINARY === "1") {
-    console.error(`${message} PAPERCLIP_RUNNER_REQUIRE_BINARY=1 makes this fatal.`);
-    process.exit(1);
+export function hostRunnerTarget(platform = process.platform, arch = process.arch) {
+  return `${platform}-${arch}`;
+}
+
+export async function stageReleaseHostBinary({ artifactDirectory, sourceRevision, packageRoot, verifyMetadata, target = hostRunnerTarget(), stage = stageRunnerBinary }) {
+  const { releaseDaemonManifest } = await import("./stage-release-runner-binaries.mjs");
+  const manifest = releaseDaemonManifest(artifactDirectory, sourceRevision, verifyMetadata);
+  const artifact = manifest.platforms[target];
+  if (!artifact) throw new Error(`No exact-source release daemon for ${target}`);
+  const executable = target.startsWith("win32-") ? "paperclip-runnerd.exe" : "paperclip-runnerd";
+  await stage(artifact.path, path.join(packageRoot, "dist", "bin", executable));
+  return { target, sha256: artifact.sha256 };
+}
+
+function pnpmInvocation(env) {
+  const npmExecPath = env.npm_execpath?.trim();
+  if (npmExecPath && npmExecPath.toLowerCase().includes("pnpm")) {
+    return /\.(c|m)?js$/i.test(npmExecPath) ? { command: process.execPath, args: [npmExecPath] } : { command: npmExecPath, args: [] };
   }
-  console.warn(`${message} Set PAPERCLIP_RUNNER_REQUIRE_BINARY=1 to fail instead.`);
-  mkdirSync(path.dirname(skippedMarker), { recursive: true });
-  writeFileSync(skippedMarker, `${message}\n`);
-  process.exit(0);
+  return { command: "pnpm", args: [] };
 }
 
-function run(command, args) {
-  const result = spawnSync(command, args, { cwd: packageRoot, stdio: "inherit" });
+export async function main({ env = process.env, packageRoot, log = console.log } = {}) {
+  const root = packageRoot ?? path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const artifactDirectory = env[RELEASE_ARTIFACTS_VARIABLE]?.trim();
+  if (artifactDirectory) {
+    const { metadataContract } = await import("./stage-release-runner-binaries.mjs");
+    const sourceRevision = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
+    const staged = await stageReleaseHostBinary({ artifactDirectory, sourceRevision, packageRoot: root, verifyMetadata: await metadataContract() });
+    log(`Staged the verified exact-source ${staged.target} release daemon (${staged.sha256}) instead of compiling it.`);
+    return { reused: true, ...staged };
+  }
+  const { command, args } = pnpmInvocation(env);
+  const result = spawnSync(command, [...args, "run", "build:binary"], { cwd: root, env, stdio: "inherit", shell: process.platform === "win32" && command === "pnpm" });
   if (result.error) throw result.error;
-  if (result.status !== 0) process.exit(result.status ?? 1);
+  if (result.status !== 0) throw new Error(`build:binary exited with ${result.status ?? result.signal}`);
+  return { reused: false };
 }
 
-rmSync(skippedMarker, { force: true });
-run(cargo, [
-  "build",
-  "--release",
-  "--manifest-path",
-  "runner/Cargo.toml",
-  "--locked",
-  "-p",
-  "paperclip-runner-core",
-  "--bin",
-  "paperclip-runnerd",
-]);
-run(process.execPath, [path.join(packageRoot, "scripts", "stage-runner-binary.mjs")]);
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((error) => {
+    console.error(error.message);
+    process.exitCode = 1;
+  });
+}

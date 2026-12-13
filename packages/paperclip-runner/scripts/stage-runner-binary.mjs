@@ -31,7 +31,7 @@ export async function stageRunnerBinary(source, destination) {
 /**
  * Where cargo wrote the release executable. An installer may point
  * `CARGO_TARGET_DIR` outside the source tree so compiled crates survive
- * between builds; cargo (run from the package root by build-runner-binary.mjs)
+ * between builds; cargo (run from the package root by build-native-runner-binary.mjs)
  * resolves a relative value from there. Without it, the default target applies.
  */
 export function builtRunnerBinaryPath(packageRoot, executable, env = process.env) {

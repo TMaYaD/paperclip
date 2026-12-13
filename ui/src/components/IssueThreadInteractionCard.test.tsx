@@ -734,7 +734,7 @@ describe("IssueThreadInteractionCard", () => {
     interaction.payload.prompt = "Review the [two screenshots](/PAP/issues/PAP-42#document-preview).\n\nSelect **Accept** to keep this design.\n\n- Check `preview.png`\n- Keep the layout\n\n![Review image](https://provider.invalid/review.png)\n\n```mermaid\nflowchart LR\n  A --> B\n```";
     const host = renderCard({ interaction, presentationVariant });
 
-    const link = host.querySelector('a[href="/issues/PAP-42#document-preview"]');
+    const link = host.querySelector('a[href="/PAP/issues/PAP-42#document-preview"]');
     expect(link?.textContent).toBe("two screenshots");
     const prompt = link?.closest(".paperclip-markdown");
     expect(prompt?.querySelector("strong")?.textContent).toBe("Accept");
@@ -1389,6 +1389,21 @@ describe("IssueThreadInteractionCard tool-action card", () => {
     expect(host.textContent).toContain("Launch checklist");
   });
 
+  it("keeps an approved connection wait actionable without showing execution or another approval", () => {
+    const interaction = structuredClone(runningToolActionInteraction);
+    interaction.payload.toolAction!.expiresAt = null;
+    interaction.result!.toolAction = { version: 1, status: "approved", updatedAt: new Date().toISOString(),
+      errorCode: "approved_action_connection_required" };
+    const host = renderCard({ interaction });
+    expect(host.textContent).toContain("Your approval is saved");
+    expect(host.textContent).toContain("Sign-in needed");
+    expect(host.textContent).not.toContain("Running");
+    expect(host.textContent).not.toContain("Approve & run");
+    expect(host.textContent).not.toContain("Expires");
+    expect(host.querySelector(`a[href="/apps/${interaction.payload.toolAction!.connectionId}/permissions"]`)?.textContent)
+      .toContain("Reconnect");
+  });
+
   it.each(["default", "coordinator-decision"] as const)("renders the full redacted proposal as plain text before approval (%s)", async (presentationVariant) => {
     const interaction = structuredClone(pendingToolActionWriteInteraction);
     interaction.payload.toolAction!.argumentsSummaryJson = JSON.stringify({ text: '<img src="x" onerror="alert(1)">', apiKey: "[redacted]" });
@@ -1521,6 +1536,51 @@ describe("IssueThreadInteractionCard tool-action card", () => {
     expect(manage?.getAttribute("href")).toBe(`/apps/${interaction.payload.toolAction.connectionId}/permissions`);
     expect(host.textContent).not.toContain("Retry");
     expect(host.textContent).not.toContain("Approve & run");
+  });
+
+  it("explains an unreachable external repository without offering misleading Manage GitHub access advice", () => {
+    const interaction = { ...failedToolActionInteraction,
+      payload: { ...failedToolActionInteraction.payload, toolAction: {
+        ...failedToolActionInteraction.payload.toolAction!, appDisplayName: "GitHub",
+        toolName: "mcp.github:create_issue", toolDisplayName: "Create issue",
+      } },
+      result: { ...failedToolActionInteraction.result!, toolAction: {
+        ...failedToolActionInteraction.result!.toolAction!, errorCode: "github_repo_outside_app_installations",
+        errorMessage: "failed to create issue: POST https://api.github.com/repos/external-org/public-repo/issues: 403 Resource not accessible by integration []",
+      } },
+    };
+    const host = renderCard({ interaction });
+    const alert = host.querySelector('[role="alert"]');
+    expect(alert?.textContent).toContain("Repository outside GitHub App access");
+    expect(alert?.textContent).toMatch(/not installed/i);
+    expect(alert?.textContent).toMatch(/post on GitHub directly|personal access token/i);
+    expect(host.textContent).not.toContain("GitHub access needed");
+    expect(host.textContent).not.toContain("Manage GitHub access");
+    expect(host.textContent).not.toContain("Retry");
+    expect(host.textContent).not.toContain("Approve & run");
+    expect(host.textContent).toContain(interaction.result.toolAction.errorMessage);
+    expect(host.querySelector("details")?.hasAttribute("open")).toBe(false);
+  });
+
+  it("offers unsuspend guidance and Manage GitHub access when the GitHub App installation is suspended", () => {
+    const interaction = { ...failedToolActionInteraction,
+      payload: { ...failedToolActionInteraction.payload, toolAction: {
+        ...failedToolActionInteraction.payload.toolAction!, appDisplayName: "GitHub",
+        toolName: "mcp.github:create_issue", toolDisplayName: "Create issue",
+      } },
+      result: { ...failedToolActionInteraction.result!, toolAction: {
+        ...failedToolActionInteraction.result!.toolAction!, errorCode: "github_app_installation_suspended",
+        errorMessage: "failed to create issue: POST https://api.github.com/repos/suspended-org/app/issues: 403 Resource not accessible by integration []",
+      } },
+    };
+    const host = renderCard({ interaction });
+    const alert = host.querySelector('[role="alert"]');
+    expect(alert?.textContent).toContain("GitHub App installation suspended");
+    expect(alert?.textContent).toMatch(/unsuspend/i);
+    const manage = Array.from(host.querySelectorAll("a")).find(link => link.textContent === "Manage GitHub access");
+    expect(manage?.getAttribute("href")).toBe(`/apps/${interaction.payload.toolAction.connectionId}/permissions`);
+    expect(host.textContent).not.toContain("Repository outside GitHub App access");
+    expect(host.querySelector("details")?.hasAttribute("open")).toBe(false);
   });
 
   it("renders the expired state without decision controls", () => {
