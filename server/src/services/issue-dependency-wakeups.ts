@@ -4,7 +4,6 @@ import type { Db } from "@paperclipai/db";
 import { agentWakeupRequests, issueRelations, issues, issueThreadInteractions } from "@paperclipai/db";
 import { isUuidLike } from "@paperclipai/shared";
 import { logger } from "../middleware/logger.js";
-import { issueService } from "./issues.js";
 import { issueTreeControlService } from "./issue-tree-control.js";
 
 export const ISSUE_BLOCKERS_RESOLVED_WAKE_REASON = "issue_blockers_resolved";
@@ -376,6 +375,9 @@ export async function isIssueChildReadyWakeEligibleAtAdmission(db: Db, input: {
     and id in ${sql`(${sql.join(lockIds.map((id) => sql`${id}`), sql`, `)})`}
     order by id for update`);
 
+  // Load issues.ts lazily. A static import puts it on the startup import path
+  // before run-dispatch has initialized its exports.
+  const { issueService } = await import("./issues.js");
   const currentChild = (await issueService(db).listReadyUnassignedChildDependents(resolvedBlockerIssueId))
     .find((child) => child.id === childIssueId && child.parentIssueId === parentIssueId &&
       child.parentAssigneeAgentId === agentId);
