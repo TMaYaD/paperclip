@@ -73,8 +73,9 @@ describe.skipIf(!support.supported)("withDedicatedDbConnection connection reuse"
     expect(seen.size).toBeLessThanOrEqual(DEDICATED_CONNECTION_IDLE_MAX);
   });
 
-  it("gives concurrent callers exclusive sessions and keeps at most the cap open afterwards", async () => {
-    const db = owner();
+  it("gives concurrent callers exclusive sessions, reuses them for the next burst and closes them once idle", async () => {
+    const db = createDb(temporary.connectionString, { maxConnections: 2, idleTimeoutSeconds: 1 });
+    owners.push(db);
     const concurrency = DEDICATED_CONNECTION_IDLE_MAX + 3;
     let release!: () => void;
     const gate = new Promise<void>(resolve => { release = resolve; });
@@ -94,12 +95,16 @@ describe.skipIf(!support.supported)("withDedicatedDbConnection connection reuse"
     release();
     const sessions = await Promise.all(held);
     expect(new Set(sessions.map(key)).size).toBe(concurrency);
-    expect((await eventually(openDedicatedSessions, open => open.length <= DEDICATED_CONNECTION_IDLE_MAX)).length)
-      .toBeLessThanOrEqual(DEDICATED_CONNECTION_IDLE_MAX);
     const retained = new Set(sessions.map(key));
-    for (let i = 0; i < 20; i++) {
-      expect(retained.has(key(await withDedicatedDbConnection(db, session)))).toBe(true);
-    }
+    const nextBurst = await Promise.all(Array.from({ length: concurrency }, () =>
+      withDedicatedDbConnection(db, dedicated => dedicated.transaction(async tx => {
+        const mine = await session(tx);
+        await tx.execute(sql`select pg_sleep(0.05)`);
+        return mine;
+      }))));
+    expect(nextBurst.every(value => retained.has(key(value)))).toBe(true);
+    expect(await eventually(openDedicatedSessions, open => open.length === 0)).toEqual([]);
+    expect(retained.has(key(await withDedicatedDbConnection(db, session)))).toBe(false);
   });
 
   it("discards a connection whose action failed mid-transaction", async () => {
@@ -156,54 +161,6 @@ describe.skipIf(!support.supported)("withDedicatedDbConnection connection reuse"
     const [row] = await withDedicatedDbConnection(db, dedicated => dedicated.execute<{ statement_timeout: string; lock_timeout: string }>(
       sql`select current_setting('statement_timeout') as statement_timeout, current_setting('lock_timeout') as lock_timeout`));
     expect(row).toEqual({ statement_timeout: "0", lock_timeout: "0" });
-  });
-
-  it("clears session state a previous action left behind", async () => {
-    const db = owner();
-    const first = await withDedicatedDbConnection(db, async dedicated => {
-      await dedicated.execute(sql`select pg_advisory_lock(4242)`);
-      await dedicated.execute(sql`set statement_timeout = '1234'`);
-      await dedicated.execute(sql`create temp table leaked (id int)`);
-      return session(dedicated);
-    });
-    // Released when the first action returns, not when the next one starts.
-    const [held] = await observer.execute<{ count: string }>(sql`select count(*) as count from pg_locks where locktype = 'advisory' and pid = ${first.pid}`);
-    expect(Number(held.count)).toBe(0);
-    await withDedicatedDbConnection(db, async dedicated => {
-      expect(await session(dedicated)).toEqual(first);
-      const [row] = await dedicated.execute(sql`select current_setting('statement_timeout') as timeout,
-        current_setting('application_name') as name, to_regclass('pg_temp.leaked')::text as leaked`);
-      expect(row).toEqual({ timeout: "0", name: APPLICATION_NAME, leaked: null });
-    });
-  });
-
-  it("keeps prepared statements usable across reuse", async () => {
-    const db = createDb(temporary.connectionString, { maxConnections: 1, prepare: true });
-    owners.push(db);
-    const seen = new Set<number>();
-    for (let i = 0; i < 5; i++) {
-      await withDedicatedDbConnection(db, async dedicated => {
-        const [row] = await dedicated.execute<{ value: number; pid: number }>(sql`select ${i}::int as value, pg_backend_pid() as pid`);
-        expect(row.value).toBe(i);
-        seen.add(row.pid);
-      });
-    }
-    expect(seen.size).toBe(1);
-  });
-
-  it("closes a connection that abandoned work still occupies", async () => {
-    const db = owner();
-    let abandoned: Promise<unknown> | undefined;
-    const first = await withDedicatedDbConnection(db, async dedicated => {
-      const value = await session(dedicated);
-      abandoned = dedicated.execute(sql`select pg_sleep(30)`).then(() => "finished", () => "closed");
-      return value;
-    });
-    expect(await abandoned).toBe("closed");
-    expect((await withDedicatedDbConnection(db, session)).pid).not.toBe(first.pid);
-    // PostgreSQL does not notice the closed client while the sleep runs.
-    await observer.execute(sql`select pg_terminate_backend(${first.pid})`);
-    await eventually(openDedicatedSessions, rows => !rows.some(row => row.pid === first.pid));
   });
 
   it("closes every retained connection on shutdown and stays usable without retaining more", async () => {

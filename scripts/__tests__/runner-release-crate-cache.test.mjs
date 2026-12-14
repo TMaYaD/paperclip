@@ -46,7 +46,7 @@ const RUST_RESTORE_STEP = "Restore Runner Rust dependencies (read only)";
 // Every PR job that builds the Runner release binary, and the command each
 // one runs cargo through. The crate must be restored and marked before it.
 const READERS = [
-  ["typecheck_release_registry", "run: pnpm run typecheck:build-gaps"],
+  ["typecheck_release_registry", "run: node scripts/ci-typecheck-lane.mjs"],
   ["verify_paperclip_runner", "run: pnpm --filter @paperclipai/paperclip-runner ${{ matrix.command }}"],
   ["build", "run: pnpm build"],
   ["canary_dry_run", "- name: Release canary dry run via release.sh internal build"],
@@ -294,13 +294,13 @@ test("isolated Docker Rust stages preserve the layout of embedded schema and ide
       else if (entry.name.endsWith(".rs")) sources.push(full);
     }
   })(crateRoot);
-  for (const [dockerfile, stage] of [["Dockerfile", "runner-build"], ["docker/daytona-runner/Dockerfile", "runnerd-build"]]) {
+  for (const [dockerfile, stage] of [["Dockerfile", "runner-artifacts-runnerd"], ["docker/daytona-runner/Dockerfile", "runnerd-build"]]) {
     const docker = readFileSync(path.join(repoRoot, dockerfile), "utf8");
     const body = docker.split(/^FROM .+ AS /m).find(part => part.startsWith(`${stage}\n`));
     assert.ok(body, `${dockerfile}: missing ${stage}`);
     const workdir = /^WORKDIR (.+)$/m.exec(body)?.[1];
     assert.ok(workdir?.startsWith("/"), `${dockerfile}: an absolute stage working directory is required`);
-    const copies = [...body.matchAll(/^COPY (?!-)(.+)$/gm)].flatMap(([, instruction]) => {
+    const copies = [...body.matchAll(/^COPY (?:--from=runner-artifacts-context )?(?!-)(.+)$/gm)].flatMap(([, instruction]) => {
       const args = instruction.trim().split(/\s+/);
       const destination = path.posix.resolve(workdir, args.pop());
       return args.map(source => {
@@ -362,12 +362,16 @@ test("the Verify Paperclip Runner job restores the crate only in the lanes that 
   const lanes = JSON.parse(readFileSync(path.join(repoRoot, ".github/ci-task-matrix.json"), "utf8"))
     .verify_paperclip_runner.map((entry) => [entry.lane_label, entry.release_crate === true]);
   assert.deepEqual(lanes, [
-    ["static checks", false],
+    ["static checks", true],
     ["rust", true],
-    ["vitest package (1/3)", false],
-    ["vitest package (2/3)", false],
-    ["vitest package (3/3)", false],
-    ["vitest native server", true],
+    ["vitest package (1/6)", false],
+    ["vitest package (2/6)", false],
+    ["vitest package (3/6)", false],
+    ["vitest package (4/6)", false],
+    ["vitest package (5/6)", false],
+    ["vitest package (6/6)", false],
+    ["vitest native server (1/2)", true],
+    ["vitest native server (2/2)", true],
   ]);
   for (const stepName of [KEY_STEP, RESTORE_STEP]) {
     assert.match(step(body, stepName), /if: \$\{\{ matrix\.release_crate == true \}\}/, stepName);
@@ -411,7 +415,11 @@ test("only the master Rust lane writes the crate, after a lookup, with the reade
   assert.match(build, /working-directory: packages\/paperclip-runner\n/);
   assert.match(build, /set -euo pipefail\n\s+cargo clean --release --manifest-path runner\/Cargo\.toml -p paperclip-runner-core\n\s+pnpm build:binary\n/);
   const runnerScripts = JSON.parse(readFileSync(path.join(repoRoot, RUNNER_PACKAGE, "package.json"), "utf8")).scripts;
-  assert.match(runnerScripts["build:binary"], /^cargo build --release --manifest-path runner\/Cargo\.toml --locked -p paperclip-runner-core --bin paperclip-runnerd && /);
+  // Fork: build:binary runs build-native-runner-binary.mjs, which skips the
+  // build on hosts without cargo and otherwise runs this exact cargo command.
+  assert.equal(runnerScripts["build:binary"], "node scripts/build-native-runner-binary.mjs");
+  const nativeBuilder = readFileSync(path.join(repoRoot, RUNNER_PACKAGE, "scripts", "build-native-runner-binary.mjs"), "utf8");
+  assert.match(nativeBuilder, /run\(cargo, \[\n\s+"build",\n\s+"--release",\n\s+"--manifest-path",\n\s+"runner\/Cargo\.toml",\n\s+"--locked",\n\s+"-p",\n\s+"paperclip-runner-core",\n\s+"--bin",\n\s+"paperclip-runnerd",\n\s*\]\);/);
 
   const save = step(body, SAVE_STEP);
   assert.match(save, /uses: actions\/cache\/save@/);
@@ -419,7 +427,10 @@ test("only the master Rust lane writes the crate, after a lookup, with the reade
 
   // The dependency cache's own writer gate is the same expression.
   assert.match(body, new RegExp(`save-if: \\$\\{\\{ ${WRITER_GATE.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\}\\}`));
-  assert.equal((releaseWorkflow.match(/actions\/cache\/save@/g) ?? []).length, 2, "release and debug workspace caches have separate guarded writers");
+  assert.equal((body.match(/actions\/cache\/save@/g) ?? []).length, 2, "release and debug workspace caches have separate guarded writers");
+  // The other cache saves in release-verify.yml are the master-guarded writers in `build`
+  // (E2E UI dist, prebuilt Runner dist, and incremental typecheck cache).
+  assert.equal((releaseWorkflow.match(/actions\/cache\/save@/g) ?? []).length, 5, "release-verify.yml has guarded writers for release crate, debug crate, E2E UI dist, Runner dist, and incremental typecheck");
 });
 
 test("the scope names the platform, the compiler and the checkout root, and survives a missing rustc", () => {

@@ -4,7 +4,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { agents, budgetIncidents, budgetPolicies, companies, createDb, heartbeatRuns, projects, toolApplications, toolConnections, type Db } from "@paperclipai/db";
 import type { ProviderQuotaResult } from "@paperclipai/shared";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
-import { budgetService, computeObservedSpend } from "../services/budgets.js";
+import { budgetService, computeObservedSpend, flushBudgetEvaluationWork } from "../services/budgets.js";
 import { costService } from "../services/costs.js";
 import { resolveRunConnection, subscriptionWindowGateService } from "../services/subscription-window-gate.js";
 
@@ -53,9 +53,13 @@ const support = await getEmbeddedPostgresTestSupport();
         contextSnapshot: connectionId ? { aiConnection: { connectionId, provider: "anthropic", method: "subscription", mode: "shared", responsibleUserId: null } } : {}, ...extra });
       return id;
     };
-    const charge = async (agentId: string, heartbeatRunId: string, costCents: string, provider = "anthropic") =>
-      costService(db).createEvent(companyId, { agentId, heartbeatRunId, provider, biller: provider, billingType: "metered_api",
+    const charge = async (agentId: string, heartbeatRunId: string, costCents: string, provider = "anthropic") => {
+      // Budget evaluation of a cost event is queued work; the budget worker applies it.
+      const event = await costService(db).createEvent(companyId, { agentId, heartbeatRunId, provider, biller: provider, billingType: "metered_api",
         costStatus: "reported", model: "test-model", inputTokens: 10, outputTokens: 5, costCents, occurredAt: new Date() });
+      await flushBudgetEvaluationWork(db);
+      return event;
+    };
     const agent = async (id: string) => (await db.select().from(agents).where(eq(agents.id, id)))[0];
     return { companyId, architectId, engineerId, reviewerId, coderId, claudeId, minimaxId, minimaxGrant, run, charge, agent };
   }
@@ -219,6 +223,7 @@ const support = await getEmbeddedPostgresTestSupport();
     await budgets.upsertPolicy(f.companyId, { scopeType: "project", scopeId: projectId, amount: 100 }, "board");
     await costService(db).createEvent(f.companyId, { agentId: f.reviewerId, projectId, provider: "anthropic", biller: "anthropic",
       billingType: "metered_api", costStatus: "reported", model: "test-model", costCents: "150", occurredAt: new Date() });
+    await flushBudgetEvaluationWork(db);
     expect(await paused()).toBe("budget");
     const off = await budgets.upsertPolicy(f.companyId, { scopeType: "project", scopeId: projectId, isActive: false }, "board");
     expect(off).toMatchObject({ isActive: false, configuredAmount: 100, paused: false });
