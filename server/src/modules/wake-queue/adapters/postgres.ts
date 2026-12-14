@@ -1734,7 +1734,7 @@ export function createFreshIssueRunStore(
       )).returning();
       return receipt;
     },
-    async readCommentCandidates({ issueId, agentId, handoffRunId, receiptScope, checkExecutionBlocker, conversationResetCommentId }) {
+    async readCommentCandidates({ issueId, agentId, handoffRunId, receiptScope, checkExecutionBlocker, conversationResetCommentId, includeFormerOwners }) {
       const [handoff] = handoffRunId ? await tx.select({ agentId: heartbeatRuns.agentId }).from(heartbeatRuns).where(and(
         eq(heartbeatRuns.id, handoffRunId), eq(heartbeatRuns.companyId, companyId),
         eq(heartbeatRuns.status, "cancelled"), eq(heartbeatRuns.errorCode, "issue_reassigned"),
@@ -1745,12 +1745,15 @@ export function createFreshIssueRunStore(
       const candidates = receiptScope
         ? await tx.select({
             id: agentWakeupRequests.id,
+            agentId: agentWakeupRequests.agentId,
+            requestedByActorType: agentWakeupRequests.requestedByActorType,
             reason: agentWakeupRequests.reason,
             idempotencyKey: agentWakeupRequests.idempotencyKey,
             payload: agentWakeupRequests.payload,
           }).from(agentWakeupRequests).where(and(
             eq(agentWakeupRequests.companyId, companyId),
-            inArray(agentWakeupRequests.agentId, handoff ? [agentId, handoff.agentId] : [agentId]),
+            includeFormerOwners ? undefined
+              : inArray(agentWakeupRequests.agentId, handoff ? [agentId, handoff.agentId] : [agentId]),
             eq(agentWakeupRequests.status, "deferred_issue_execution"),
             sql`${agentWakeupRequests.payload}->>'issueId' = ${issueId}`,
             receiptScope.kind === "exact" ? eq(agentWakeupRequests.id, receiptScope.wakeId) : undefined,

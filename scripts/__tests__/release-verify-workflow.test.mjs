@@ -929,8 +929,12 @@ test("release daemon production uses exact-source native hosts and no publisher 
   assert.match(producer, /process.platform \+ "-" \+ process.arch/);
   assert.match(producer, /\['native', \['build:binary'\]/);
   const runner = JSON.parse(readFileSync(path.join(repoRoot, 'packages/paperclip-runner/package.json'), 'utf8'));
-  assert.match(runner.scripts['build:binary'], /cargo build --release --manifest-path runner\/Cargo.toml --locked/);
-  assert.match(runner.scripts['build:binary'], /&& node scripts\/stage-runner-binary.mjs$/);
+  // Fork: build:binary runs build-native-runner-binary.mjs, which runs the
+  // release cargo build and then stages the binary.
+  assert.equal(runner.scripts['build:binary'], 'node scripts/build-native-runner-binary.mjs');
+  const nativeBuilder = readFileSync(path.join(repoRoot, 'packages/paperclip-runner/scripts/build-native-runner-binary.mjs'), 'utf8');
+  assert.match(nativeBuilder, /"build",\n\s+"--release",\n\s+"--manifest-path",\n\s+"runner\/Cargo\.toml",\n\s+"--locked"/);
+  assert.match(nativeBuilder, /run\(process\.execPath, \[path\.join\(packageRoot, "scripts", "stage-runner-binary\.mjs"\)\]\);\s*$/);
   assert.match(producer, /stage-release-runner-binaries.mjs record/);
   for (const job of ["typecheck", "general_tests", "serialized_tests", "runner_workflow_evals", "verify_paperclip_runner", "build"]) {
     assert.ok(workflow.includes(`${job}:\n    if: \${{ !inputs.runner_binaries_only }}`));

@@ -33,6 +33,8 @@ type SaveWakeReceipt =
 
 type DeferredCommentCandidate = {
   id: string;
+  agentId?: string;
+  requestedByActorType?: string | null;
   reason: string | null;
   idempotencyKey: string | null;
   payload: unknown;
@@ -47,6 +49,9 @@ export type FreshIssueRunStore<Run> = {
     receiptScope: { kind: "all" } | { kind: "exact"; wakeId: string } | null;
     checkExecutionBlocker: boolean;
     conversationResetCommentId?: string | null;
+    // Fork (#55): also read other agents' saved comments so a new assignee can
+    // take over a former owner's undelivered user input.
+    includeFormerOwners?: boolean;
   }): Promise<{ handoffAgentId: string | null; candidates: DeferredCommentCandidate[] }>;
   readUndeliveredLegacyCommentIds(issueId: string, agentId: string, commentIds: string[]): Promise<string[]>;
   notifyRunMilestones(issueId: string): Promise<void>;
@@ -68,6 +73,7 @@ type FreshIssueRunInput = {
   executionWaitRequestId?: string;
   queuedCommentInterruptId?: string;
   queuedCommentRequestId?: string;
+  transferCommentRequestId?: string;
   boardRetryReceiptId?: string;
   failedChatRetryReceiptId?: string;
   ownsReconstructionContinuation: boolean;
@@ -123,6 +129,7 @@ export function createFreshIssueRunAdmission<Run extends { id: string }>(store: 
         ? { kind: "all" }
         : exactWakeId ? { kind: "exact", wakeId: exactWakeId } : null,
       checkExecutionBlocker: !input.ownsReconstructionContinuation,
+      ...(canCoalesceComments ? { includeFormerOwners: true } : {}),
       ...(input.conversationResetCommentId ? { conversationResetCommentId: input.conversationResetCommentId } : {}),
     });
 
@@ -136,9 +143,34 @@ export function createFreshIssueRunAdmission<Run extends { id: string }>(store: 
     if (isPromotedDurableChat && !promotedPrimary) return undefined;
 
     const { handoffAgentId, candidates } = await readCandidates();
-    const adopted = candidates.filter((wake) => wake.id === executionWaitRequestId ||
-      wake.id === input.queuedCommentInterruptId || wake.id === input.queuedCommentRequestId ||
-      wake.id === input.boardRetryReceiptId || isOrdinaryBoardComment(wake));
+    const ownOrHandoff = (wake: DeferredCommentCandidate) =>
+      !wake.agentId || wake.agentId === agentId || wake.agentId === handoffAgentId;
+    // Fork (#55): a new assignee may take over a former owner's saved user
+    // input, but never a dedicated continuation or text already delivered to
+    // either owner. A stopped-run handoff or an exact transfer narrows this to
+    // that source.
+    const isAdoptableFormerOwnerComment = async (wake: DeferredCommentCandidate) => {
+      if (!canCoalesceComments || !wake.agentId) return false;
+      if (interruptedRunId && !handoffAgentId && wake.id !== input.transferCommentRequestId) return false;
+      if (input.transferCommentRequestId && wake.id !== input.transferCommentRequestId) return false;
+      if (wake.requestedByActorType !== "user" || !isOrdinaryBoardComment(wake)) return false;
+      const ids = queuedCommentIdsFromWakePayload(wake.payload);
+      const formerOwnerIds = await store.readUndeliveredLegacyCommentIds(issue.id, wake.agentId, ids);
+      const currentOwnerIds = await store.readUndeliveredLegacyCommentIds(issue.id, agentId, ids);
+      return formerOwnerIds.length === ids.length && currentOwnerIds.length === ids.length;
+    };
+    const adopted = [] as DeferredCommentCandidate[];
+    let adoptedFormerOwner = false;
+    for (const wake of candidates) {
+      if (ownOrHandoff(wake)) {
+        if (wake.id === executionWaitRequestId ||
+          wake.id === input.queuedCommentInterruptId || wake.id === input.queuedCommentRequestId ||
+          wake.id === input.boardRetryReceiptId || isOrdinaryBoardComment(wake)) adopted.push(wake);
+      } else if (await isAdoptableFormerOwnerComment(wake)) {
+        adopted.push(wake);
+        adoptedFormerOwner = true;
+      }
+    }
     const adoptedWakeIds = adopted.map((wake) => wake.id);
     if (requiredReceiptId && !adoptedWakeIds.includes(requiredReceiptId)) return undefined;
 
@@ -151,7 +183,8 @@ export function createFreshIssueRunAdmission<Run extends { id: string }>(store: 
       ...adopted.flatMap((wake) => queuedCommentIdsFromWakePayload(wake.payload)),
       ...queuedCommentIdsFromRunContext(contextSnapshot),
     ])];
-    if (input.queuedCommentRequestId || input.boardRetryReceiptId || handoffAgentId) {
+    if (input.queuedCommentRequestId || input.boardRetryReceiptId || handoffAgentId ||
+        input.transferCommentRequestId || adoptedFormerOwner) {
       commentIds = await store.readUndeliveredLegacyCommentIds(issue.id, agentId, commentIds);
     }
 

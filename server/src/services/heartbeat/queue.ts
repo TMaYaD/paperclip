@@ -5634,6 +5634,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
             executionWaitRequestId,
             queuedCommentInterruptId: opts.queuedCommentInterruptId,
             queuedCommentRequestId: opts.queuedCommentRequestId,
+            transferCommentRequestId: opts.transferCommentRequestId,
             boardRetryReceiptId: failedChatRetry ? undefined : opts.taskRetryRequestId,
             failedChatRetryReceiptId: failedChatRetry ? opts.taskRetryRequestId : undefined,
             ownsReconstructionContinuation: Boolean(ownsReconstructionContinuation),

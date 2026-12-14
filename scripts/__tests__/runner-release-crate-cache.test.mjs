@@ -415,7 +415,11 @@ test("only the master Rust lane writes the crate, after a lookup, with the reade
   assert.match(build, /working-directory: packages\/paperclip-runner\n/);
   assert.match(build, /set -euo pipefail\n\s+cargo clean --release --manifest-path runner\/Cargo\.toml -p paperclip-runner-core\n\s+pnpm build:binary\n/);
   const runnerScripts = JSON.parse(readFileSync(path.join(repoRoot, RUNNER_PACKAGE, "package.json"), "utf8")).scripts;
-  assert.match(runnerScripts["build:binary"], /^cargo build --release --manifest-path runner\/Cargo\.toml --locked -p paperclip-runner-core --bin paperclip-runnerd && /);
+  // Fork: build:binary runs build-native-runner-binary.mjs, which skips the
+  // build on hosts without cargo and otherwise runs this exact cargo command.
+  assert.equal(runnerScripts["build:binary"], "node scripts/build-native-runner-binary.mjs");
+  const nativeBuilder = readFileSync(path.join(repoRoot, RUNNER_PACKAGE, "scripts", "build-native-runner-binary.mjs"), "utf8");
+  assert.match(nativeBuilder, /run\(cargo, \[\n\s+"build",\n\s+"--release",\n\s+"--manifest-path",\n\s+"runner\/Cargo\.toml",\n\s+"--locked",\n\s+"-p",\n\s+"paperclip-runner-core",\n\s+"--bin",\n\s+"paperclip-runnerd",\n\s*\]\);/);
 
   const save = step(body, SAVE_STEP);
   assert.match(save, /uses: actions\/cache\/save@/);

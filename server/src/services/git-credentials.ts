@@ -449,7 +449,10 @@ export async function resolveManagedGitHubIdentitySelection(
   }
   const credentialIds = candidates.flatMap((grant) => grant.credentialSecretRefs
     .filter((ref) => ref.configPath === "oauth.access_token").map((ref) => ref.secretId));
-  const credentialRecords = credentialIds.length > 0
+  // A single candidate creates no ambiguity, so (as upstream) it is not
+  // screened by stored credential metadata here; its credential is checked when
+  // it is used. Fork #62 screens only competing candidates.
+  const credentialRecords = candidates.length > 1 && credentialIds.length > 0
     ? await db.select({
         id: companySecrets.id, status: companySecrets.status, deletedAt: companySecrets.deletedAt,
         scope: companySecrets.scope, ownerUserId: companySecrets.ownerUserId,
@@ -462,6 +465,7 @@ export async function resolveManagedGitHubIdentitySelection(
       ))
     : [];
   const hasCredentialRecord = (grant: typeof connectionGrants.$inferSelect) => {
+    if (candidates.length === 1) return true;
     const github = grant.providerTenant?.github;
     const ref = grant.credentialSecretRefs.find((ref) => ref.configPath === "oauth.access_token");
     return Boolean(github && github.installationCount > 0 && github.repositoryCount > 0 && ref

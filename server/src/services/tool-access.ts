@@ -12,7 +12,6 @@ import { restConnectorFor } from "./connectors/rest-registry.js";
 import { createConnectionCredentialValidation } from "./tool-access/connections/credential-validation.js";
 import { createConnectionGrants } from "./tool-access/connections/grants.js";
 import { createConnectionInstalls } from "./tool-access/connections/installs.js";
-import { assertDedicatedAgentTargets } from "./tool-access/connections/dedicated-agent-access.js";
 import { createConnectionRemoval } from "./tool-access/connections/removal.js";
 import { createFirstSignInDrafts } from "./tool-access/connections/first-sign-in.js";
 import { createToolRemoteHttp } from "./tool-access/remote-http.js";
@@ -2164,27 +2163,6 @@ export function toolAccessService(
         throw badRequest(
           "A dedicated agent identity requires an agent in this company",
         );
-      if (retainedConnection) {
-        const retainedGrants = await db
-          .select({ subjectAgentId: connectionGrants.subjectAgentId })
-          .from(connectionGrants)
-          .where(and(
-            eq(connectionGrants.companyId, companyId),
-            eq(connectionGrants.connectionId, retainedConnection.id),
-            eq(connectionGrants.kind, "agent"),
-          ));
-        const grantSubjects = [...new Set(retainedGrants.map((grant) => grant.subjectAgentId).filter((id): id is string => Boolean(id)))];
-        const configuredSubject = asRecord(retainedConnection.config).connectorSubjectAgentId;
-        const originalSubject = typeof configuredSubject === "string"
-          ? configuredSubject
-          : grantSubjects.length === 1 ? grantSubjects[0] : null;
-        const grantHistoryMatches = grantSubjects.length > 0
-          ? grantSubjects.includes(originalSubject ?? "")
-          : retainedConnection.status === "draft";
-        if (!originalSubject || originalSubject !== dedicatedAgentId || !grantHistoryMatches) {
-          throw badRequest("Reconnect this connection with its original dedicated agent");
-        }
-      }
     }
     const credentialSource: ToolConnectionCredentialSource =
       input.credentialSource ?? "paperclip_vault";
@@ -3491,13 +3469,6 @@ export function toolAccessService(
       const policies = (await db.select().from(toolPolicies).where(eq(toolPolicies.companyId, companyId))).filter((policy) => asRecord(policy.config).connectionId === connection.id);
       return { connection: toConnection(updated), profile: toProfile(profile), profileEntries: details.entries, profileBindings: details.bindings, policies: policies.map(toPolicy) };
     }
-    await assertDedicatedAgentTargets(
-      db,
-      connection,
-      input.access === "all_agents"
-        ? [{ targetType: "company", targetId: companyId }]
-        : input.access.agentIds.map((targetId) => ({ targetType: "agent" as const, targetId })),
-    );
     const enabledIds = [
       ...new Set([
         ...input.enabledCatalogEntryIds,

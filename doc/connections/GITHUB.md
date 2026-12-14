@@ -102,7 +102,8 @@ Agent grants are company-scoped, have exactly one `subjectAgentId`, cannot be
 organization defaults, and are installed only for that agent.
 In GitHub setup, choose one agent for a dedicated account. Choosing another
 replaces the prior choice; an invalid saved choice must be corrected before
-authorization or completion.
+authorization or completion. Other agents use the account only through the
+grant's shared-agent list, never through the connection's install targets.
 
 For a dedicated-agent connection, **Refresh actions** uses its one active agent
 authorization. A connection manager can run it without signing in again. An
