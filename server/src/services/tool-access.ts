@@ -2163,6 +2163,36 @@ export function toolAccessService(
         throw badRequest(
           "A dedicated agent identity requires an agent in this company",
         );
+      if (retainedConnection) {
+        const retainedGrants = await db
+          .select({ subjectAgentId: connectionGrants.subjectAgentId, status: connectionGrants.status })
+          .from(connectionGrants)
+          .where(and(
+            eq(connectionGrants.companyId, companyId),
+            eq(connectionGrants.connectionId, retainedConnection.id),
+            eq(connectionGrants.kind, "agent"),
+          ));
+        // An active grant for another agent is upstream's identity conflict.
+        if (retainedGrants.some((grant) => grant.status === "active" && grant.subjectAgentId !== dedicatedAgentId)) {
+          throw conflict(
+            "This connection already belongs to another agent. Add a separate connection for this agent.",
+            { code: "connection_agent_identity_in_use" },
+          );
+        }
+        // Fork (#68): a reconnect or resume keeps the agent the connection was
+        // set up for, even after its grants were revoked.
+        const grantSubjects = [...new Set(retainedGrants.map((grant) => grant.subjectAgentId).filter((id): id is string => Boolean(id)))];
+        const configuredSubject = asRecord(retainedConnection.config).connectorSubjectAgentId;
+        const originalSubject = typeof configuredSubject === "string"
+          ? configuredSubject
+          : grantSubjects.length === 1 ? grantSubjects[0] : null;
+        const grantHistoryMatches = grantSubjects.length > 0
+          ? grantSubjects.includes(originalSubject ?? "")
+          : retainedConnection.status === "draft";
+        if (!originalSubject || originalSubject !== dedicatedAgentId || !grantHistoryMatches) {
+          throw badRequest("Reconnect this connection with its original dedicated agent");
+        }
+      }
     }
     const credentialSource: ToolConnectionCredentialSource =
       input.credentialSource ?? "paperclip_vault";
