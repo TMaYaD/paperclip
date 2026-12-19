@@ -28,14 +28,14 @@ describe("OpenCode runnerd proxy executable", () => {
     ])).toEqual({ command: "/proc/self/fd/7", commandFd: 7 });
   });
 
-  it("executes the inherited artifact through the nested child fd mapping", async () => {
+  it.each([
+    ["owner-tagged", ".paperclip-verified-executable-4242-1765700000000000-0123456789abcdef0123456789abcdef"],
+    ["nonce-only", ".paperclip-verified-executable-0123456789abcdef0123456789abcdef"],
+  ])("executes the inherited artifact through the nested child fd mapping (%s name)", async (_kind, name) => {
     if (process.platform === "win32") return;
     if (process.platform === "darwin") {
       const root = mkdtempSync(join(tmpdir(), "paperclip-opencode-nested-"));
-      const directory = join(
-        root,
-        ".paperclip-verified-executable-0123456789abcdef0123456789abcdef",
-      );
+      const directory = join(root, name);
       const command = join(directory, "launch");
       try {
         mkdirSync(directory, { mode: 0o700 });

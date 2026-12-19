@@ -76,7 +76,19 @@ pub(crate) struct ProcessIdentity {
 }
 
 impl ProcessIdentity {
-    fn current() -> Option<Self> {
+    pub(crate) fn new(pid: i32, started: u64) -> Self {
+        Self { pid, started }
+    }
+
+    pub(crate) fn pid(self) -> i32 {
+        self.pid
+    }
+
+    pub(crate) fn started(self) -> u64 {
+        self.started
+    }
+
+    pub(crate) fn current() -> Option<Self> {
         let pid = i32::try_from(std::process::id()).ok()?;
         let entry = paperclip_process_table::read(pid).entry()?;
         Some(Self {
@@ -87,7 +99,7 @@ impl ProcessIdentity {
 
     /// True while the exact process still exists. An unreadable process is
     /// treated as alive: its exit is not established.
-    fn is_alive(self) -> bool {
+    pub(crate) fn is_alive(self) -> bool {
         match paperclip_process_table::read(self.pid) {
             paperclip_process_table::Read::Present(entry) => {
                 entry.started == self.started && !entry.zombie
