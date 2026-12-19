@@ -147,6 +147,29 @@ describe("Antigravity CLI swarm guard (replaces the registry admission receipt)"
     expect(classifyAntigravityRefusalText("Both files are written.")).toBeNull();
   });
 
+  it("names the route that was refused, so ordinary turns never mention a swarm", () => {
+    const text = "\n⚠ RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota).\n";
+    expect(classifyAntigravityRefusalText(text)?.message).toMatch(/swarm/);
+    expect(classifyAntigravityRefusalText(text, "turn")?.message).not.toMatch(/swarm/i);
+    expect(classifyAntigravityRefusalText("Error 402 Your prepayment credits are depleted.", "turn")?.message).not.toMatch(/swarm/i);
+  });
+
+  it("reads Google's retry hint from a quota refusal, and only from one", () => {
+    const refusal = (hint: string) => classifyAntigravityRefusalText(`⚠ RESOURCE_EXHAUSTED (code 429): Quota exceeded. ${hint}`);
+    expect(refusal("Please retry in 41.2s.")?.retryAfterSeconds).toBe(42);
+    expect(refusal("Please retry in 850ms.")?.retryAfterSeconds).toBe(1);
+    expect(refusal('details: [{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"37s"}]')?.retryAfterSeconds).toBe(37);
+    expect(refusal("Your quota will reset after 1h23m45s.")?.retryAfterSeconds).toBe(5025);
+    expect(refusal("Your quota will reset after 2h.")?.retryAfterSeconds).toBe(7200);
+    // No hint, or an absurd one, leaves the server's default wait in charge.
+    expect(refusal("Resource has been exhausted (e.g. check quota).")).not.toHaveProperty("retryAfterSeconds");
+    expect(refusal("Please retry in 900000h.")).not.toHaveProperty("retryAfterSeconds");
+    // A hint in the model's own reply before the refusal is not Google's.
+    expect(classifyAntigravityRefusalText("I will retry in 5s.\n⚠ RESOURCE_EXHAUSTED (code 429): quota exceeded")).not.toHaveProperty("retryAfterSeconds");
+    // Depleted credits need a billing fix; a retry hint never turns them into a wait.
+    expect(classifyAntigravityRefusalText("Error 402 Your prepayment credits are depleted. Please retry in 30s.")).not.toHaveProperty("retryAfterSeconds");
+  });
+
   it("carries its plain message to the user as a typed provider failure, without a code", () => {
     const error = new AntigravitySwarmError("ANTIGRAVITY_SWARM_SIGN_IN_REQUIRED", "The Antigravity CLI on this computer is not signed in to Google.");
     const failure = providerFailureFromError(new Error("session.open failed", { cause: error }));
