@@ -125,6 +125,130 @@ impl VerifiedProcessArtifact {
 }
 
 #[cfg(target_os = "macos")]
+const VERIFIED_EXECUTABLE_PREFIX: &str = ".paperclip-verified-executable-";
+
+/// UUID-only images come from runners that predate owner-tagged names. Their
+/// owner cannot be checked, so only images older than any run are swept.
+#[cfg(target_os = "macos")]
+const UNOWNED_VERIFIED_EXECUTABLE_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// A fresh image name tagged with this process's PID and start time, so a
+/// later runner can tell a dead owner's leftover from a live owner's image.
+#[cfg(target_os = "macos")]
+fn verified_executable_name() -> std::ffi::OsString {
+    let nonce = Uuid::new_v4().simple();
+    match crate::process_lineage::ProcessIdentity::current() {
+        Some(owner) => format!(
+            "{VERIFIED_EXECUTABLE_PREFIX}{}-{}-{nonce}",
+            owner.pid(),
+            owner.started()
+        ),
+        None => format!("{VERIFIED_EXECUTABLE_PREFIX}{nonce}"),
+    }
+    .into()
+}
+
+#[cfg(target_os = "macos")]
+enum VerifiedExecutableOwner {
+    Process(crate::process_lineage::ProcessIdentity),
+    Unknown,
+}
+
+#[cfg(target_os = "macos")]
+fn verified_executable_owner(name: &std::ffi::OsStr) -> Option<VerifiedExecutableOwner> {
+    let rest = name.to_str()?.strip_prefix(VERIFIED_EXECUTABLE_PREFIX)?;
+    let is_nonce = |part: &str| {
+        part.len() == 32
+            && part
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    };
+    let parts: Vec<&str> = rest.split('-').collect();
+    match parts.as_slice() {
+        [nonce] if is_nonce(nonce) => Some(VerifiedExecutableOwner::Unknown),
+        [pid, started, nonce] if is_nonce(nonce) => {
+            let pid = pid.parse::<i32>().ok().filter(|pid| *pid > 0)?;
+            let started = started.parse::<u64>().ok()?;
+            Some(VerifiedExecutableOwner::Process(
+                crate::process_lineage::ProcessIdentity::new(pid, started),
+            ))
+        }
+        _ => None,
+    }
+}
+
+/// Removes images and bound launch directories whose owner is gone.
+///
+/// Images are unlinked only by their `Drop` guards, and a SIGKILLed or
+/// crashed runner never runs them, so each lost runner would leave a full
+/// runtime copy here. Best-effort: every failure keeps the entry. Entries are
+/// resolved relative to the held directory, never followed through symlinks,
+/// and only this user's regular files and directories are removed.
+#[cfg(target_os = "macos")]
+fn sweep_stale_verified_executables(parent: &File) {
+    use rustix::fs::{openat, statat, unlinkat, AtFlags, Dir, FileType, Mode, OFlags};
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(mut entries) = Dir::read_from(parent) else {
+        return;
+    };
+    let user = rustix::process::geteuid().as_raw();
+    let now = std::time::SystemTime::now();
+    while let Some(Ok(entry)) = entries.next() {
+        let name = std::ffi::OsStr::from_bytes(entry.file_name().to_bytes()).to_os_string();
+        let Some(owner) = verified_executable_owner(&name) else {
+            continue;
+        };
+        let Ok(stat) = statat(parent, &name, AtFlags::SYMLINK_NOFOLLOW) else {
+            continue;
+        };
+        if stat.st_uid != user {
+            continue;
+        }
+        let stale = match owner {
+            VerifiedExecutableOwner::Process(identity) => !identity.is_alive(),
+            VerifiedExecutableOwner::Unknown => {
+                let modified = std::time::UNIX_EPOCH
+                    + Duration::from_secs(u64::try_from(stat.st_mtime).unwrap_or(0));
+                now.duration_since(modified)
+                    .is_ok_and(|age| age > UNOWNED_VERIFIED_EXECUTABLE_MAX_AGE)
+            }
+        };
+        if !stale {
+            continue;
+        }
+        match FileType::from_raw_mode(stat.st_mode) {
+            FileType::RegularFile => {
+                let _ = unlinkat(parent, &name, AtFlags::empty());
+            }
+            FileType::Directory => {
+                if let Ok(directory) = openat(
+                    parent,
+                    &name,
+                    OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                    Mode::empty(),
+                ) {
+                    let _ = unlinkat(&directory, "launch", AtFlags::empty());
+                }
+                let _ = unlinkat(parent, &name, AtFlags::REMOVEDIR);
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn open_verified_executable_parent(directory: &Path) -> Option<File> {
+    use rustix::fs::{open, Mode, OFlags};
+    open(
+        directory,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .ok()
+    .map(File::from)
+}
+
+#[cfg(target_os = "macos")]
 #[derive(Debug)]
 struct NamedExecutablePath {
     parent: File,
@@ -237,10 +361,8 @@ impl NamedExecutableSnapshot {
                 "executable parent is group- or world-writable",
             ));
         }
-        let basename = std::ffi::OsString::from(format!(
-            ".paperclip-verified-executable-{}",
-            Uuid::new_v4().simple()
-        ));
+        sweep_stale_verified_executables(&parent);
+        let basename = verified_executable_name();
         let path = parent_path.join(&basename);
         let mut writable = File::from(
             openat(
@@ -698,10 +820,10 @@ fn materialize_executable(
     artifact: &VerifiedProcessArtifact,
 ) -> Result<TemporaryExecutable, LocalRunnerError> {
     let directory = verified_executable_parent(artifact)?;
-    let path = directory.join(format!(
-        ".paperclip-verified-executable-{}",
-        Uuid::new_v4().simple()
-    ));
+    if let Some(parent) = open_verified_executable_parent(directory) {
+        sweep_stale_verified_executables(&parent);
+    }
+    let path = directory.join(verified_executable_name());
     materialize_executable_at(artifact, path, None)
 }
 
@@ -710,10 +832,10 @@ fn materialize_bound_executable(
     artifact: &VerifiedProcessArtifact,
 ) -> Result<TemporaryExecutable, LocalRunnerError> {
     let parent = verified_executable_parent(artifact)?;
-    let directory = parent.join(format!(
-        ".paperclip-verified-executable-{}",
-        Uuid::new_v4().simple()
-    ));
+    if let Some(held) = open_verified_executable_parent(parent) {
+        sweep_stale_verified_executables(&held);
+    }
+    let directory = parent.join(verified_executable_name());
     fs::create_dir(&directory).map_err(|error| snapshot_error(&artifact.display_path, error))?;
     if let Err(error) = fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)) {
         let _ = fs::remove_dir(&directory);
@@ -2010,6 +2132,138 @@ mod tests {
             );
             assert!(script.executable.is_none());
             assert_eq!(script.file.metadata().unwrap().nlink(), 0);
+        }
+
+        /// The identity of a process that was SIGKILLed, as a killed runnerd's
+        /// images name it. SIGKILL skips every destructor.
+        fn killed_owner() -> (i32, u64) {
+            let mut child = Command::new("/bin/sleep").arg("30").spawn().unwrap();
+            let pid = i32::try_from(child.id()).unwrap();
+            let started = paperclip_process_table::read(pid).entry().unwrap().started;
+            child.kill().unwrap();
+            child.wait().unwrap();
+            (pid, started)
+        }
+
+        fn current_owner() -> (i32, u64) {
+            let pid = i32::try_from(std::process::id()).unwrap();
+            (
+                pid,
+                paperclip_process_table::read(pid).entry().unwrap().started,
+            )
+        }
+
+        fn owned_name((pid, started): (i32, u64)) -> String {
+            format!(
+                ".paperclip-verified-executable-{pid}-{started}-{}",
+                Uuid::new_v4().simple()
+            )
+        }
+
+        fn legacy_name() -> String {
+            format!(".paperclip-verified-executable-{}", Uuid::new_v4().simple())
+        }
+
+        impl Fixture {
+            fn leftover(&self, name: &str) -> PathBuf {
+                let path = self.directory.join(name);
+                fs::write(&path, b"leftover image").unwrap();
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o500)).unwrap();
+                path
+            }
+        }
+
+        #[test]
+        fn new_images_name_their_owner_process() {
+            let fixture = Fixture::new();
+            let artifact = fixture.artifact();
+            let (pid, started) = current_owner();
+            let name = artifact.executable.as_ref().unwrap().image.basename.clone();
+            assert!(name
+                .to_string_lossy()
+                .starts_with(&format!(".paperclip-verified-executable-{pid}-{started}-")));
+        }
+
+        #[test]
+        fn snapshot_sweeps_an_image_left_by_a_killed_owner() {
+            let fixture = Fixture::new();
+            let leftover = fixture.leftover(&owned_name(killed_owner()));
+            let _artifact = fixture.artifact();
+            assert!(!leftover.exists(), "a killed owner's image must be swept");
+            assert_eq!(fixture.image_count(), 1);
+        }
+
+        #[test]
+        fn snapshot_sweeps_a_bound_launch_directory_left_by_a_killed_owner() {
+            let fixture = Fixture::new();
+            let directory = fixture.directory.join(owned_name(killed_owner()));
+            fs::create_dir(&directory).unwrap();
+            fs::write(directory.join("launch"), b"leftover image").unwrap();
+            fs::set_permissions(directory.join("launch"), fs::Permissions::from_mode(0o500))
+                .unwrap();
+            fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
+            let _artifact = fixture.artifact();
+            assert!(!directory.exists());
+        }
+
+        #[test]
+        fn snapshot_keeps_images_of_a_live_owner() {
+            let fixture = Fixture::new();
+            let live = fixture.leftover(&owned_name(current_owner()));
+            let _artifact = fixture.artifact();
+            assert!(live.exists(), "a live owner's image must be kept");
+            assert_eq!(fixture.image_count(), 2);
+        }
+
+        #[test]
+        fn snapshot_sweeps_an_image_whose_pid_was_reused() {
+            let fixture = Fixture::new();
+            let (pid, started) = current_owner();
+            let reused = fixture.leftover(&owned_name((pid, started.wrapping_add(1))));
+            let _artifact = fixture.artifact();
+            assert!(!reused.exists(), "a reused PID does not own the image");
+        }
+
+        #[test]
+        fn snapshot_sweeps_only_old_legacy_images() {
+            let fixture = Fixture::new();
+            let old = fixture.leftover(&legacy_name());
+            let recent = fixture.leftover(&legacy_name());
+            // Images are 0500; age this one through a briefly writable handle.
+            fs::set_permissions(&old, fs::Permissions::from_mode(0o700)).unwrap();
+            File::options()
+                .write(true)
+                .open(&old)
+                .unwrap()
+                .set_modified(SystemTime::now() - Duration::from_secs(25 * 60 * 60))
+                .unwrap();
+            fs::set_permissions(&old, fs::Permissions::from_mode(0o500)).unwrap();
+            let _artifact = fixture.artifact();
+            assert!(!old.exists(), "an old UUID-only image must be swept");
+            assert!(
+                recent.exists(),
+                "a recent UUID-only image may still be in use"
+            );
+        }
+
+        #[test]
+        fn sweep_never_follows_or_removes_symlinks() {
+            let fixture = Fixture::new();
+            let target = fixture.directory.join("keep-me");
+            fs::write(&target, b"not an image").unwrap();
+            let link = fixture.directory.join(owned_name(killed_owner()));
+            symlink(&target, &link).unwrap();
+            let _artifact = fixture.artifact();
+            assert!(fs::symlink_metadata(&link).is_ok());
+            assert_eq!(fs::read(&target).unwrap(), b"not an image");
+        }
+
+        #[test]
+        fn sweep_ignores_unrelated_names() {
+            let fixture = Fixture::new();
+            let other = fixture.leftover(".paperclip-verified-executable-not-an-owner");
+            let _artifact = fixture.artifact();
+            assert!(other.exists());
         }
     }
 

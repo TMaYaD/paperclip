@@ -38,6 +38,7 @@ use std::time::{Duration, Instant};
 mod journal;
 
 use journal::Journal;
+pub(crate) use journal::ProcessIdentity;
 pub use journal::{enable_journal, reap_journals, ReapReport, REAP_REPORT_SCHEMA};
 
 /// How often the background sampler reads the process table. A tool wrapper

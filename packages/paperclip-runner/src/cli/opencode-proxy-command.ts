@@ -86,7 +86,9 @@ export function trustedOpenCodeLaunchBinding(
     process.platform === "darwin" &&
     isAbsolute(command) &&
     basename(command) === "launch" &&
-    /^\.paperclip-verified-executable-[0-9a-f]{32}$/.test(
+    // runnerd names bound directories `<pid>-<start>-<nonce>` so a later
+    // runner can sweep a killed owner's copy; older runners used the nonce alone.
+    /^\.paperclip-verified-executable-(?:[0-9]+-[0-9]+-)?[0-9a-f]{32}$/.test(
       basename(dirname(command)),
     )
   ) {
