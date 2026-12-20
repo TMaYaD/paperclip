@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
+import { writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -63,7 +64,6 @@ async function fixture(mode: Mode) {
   const home = await realpath(await mkdtemp(join(tmpdir(), "paperclip-antigravity-stream-test-")));
   roots.push(home);
   await mkdir(join(home, ANTIGRAVITY_CLI_TOKEN_DIR), { mode: 0o700 });
-  await writeFile(join(home, ANTIGRAVITY_CLI_TOKEN_DIR, ANTIGRAVITY_CLI_TOKEN_FILE), cliTokenJson, { mode: 0o600 });
   const stdout = new PassThrough();
   const stderr = new PassThrough();
   const child = Object.assign(new EventEmitter(), {
@@ -80,6 +80,8 @@ async function fixture(mode: Mode) {
   });
   if (mode === "retirement-failure") setup.retire.mockImplementationOnce(async () => { throw new Error("synthetic-private-marker"); });
   setup.spawn.mockImplementation(() => {
+    // Like agy, write the login's token while it runs: sign-in clears any token present before it starts.
+    writeFileSync(join(home, ANTIGRAVITY_CLI_TOKEN_DIR, ANTIGRAVITY_CLI_TOKEN_FILE), cliTokenJson, { mode: 0o600 });
     queueMicrotask(() => {
       const url = mode === "wrong-url" ? "https://example.invalid/synthetic-private-marker" : authorizationUrl;
       const stream = mode === "stderr-url" ? stderr : stdout;

@@ -1,5 +1,5 @@
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { access, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -49,6 +49,11 @@ reader.on('line',line=>{
   reply(request.id,{protocolVersion:1,agentInfo:{name:mode==='wrong-agent'?'other-acp':'Antigravity ACP Server',version:mode==='wrong-version'?'1.5.2':'1.6.1'},agentCapabilities:{_meta:{antigravity:{systemPrompt:{append:true}}}},authMethods:[{id:'oauth-personal'}]});
  } else if(request.method==='session/new') {
   if(mode==='blocked'||mode==='stubborn') return;
+  if(mode==='unified-rotation') {
+   const dir=path.join(home,'antigravity-cli');
+   fs.writeFileSync(path.join(dir,'antigravity-oauth-token-unified'),JSON.stringify({token:{access_token:'fresh',token_type:'Bearer',refresh_token:'unified-rotated-refresh',expiry:'2099-01-01T00:00:00Z'},auth_method:'consumer',unified:false}),{mode:0o600});
+   fs.writeFileSync(path.join(dir,'antigravity-oauth-token-unified-session'),'',{mode:0o600});
+  }
   if(mode==='error') {process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:request.id,error:{code:-32000,message:'private-token-do-not-expose'}})+'\\n');return;}
   if(mode==='bad-utf8') {process.stdout.write(Buffer.from([255,10]));return;}
   if(mode==='overflow') {process.stdout.write('x'.repeat(2*1024*1024+10));return;}
@@ -88,6 +93,21 @@ describe("Antigravity prompt-free account model discovery", () => {
     });
     expect(Object.keys(setup.spawn.mock.calls[0]![1].env).some(key => /^(?:GOOGLE_|GEMINI_API|ANTIGRAVITY_|PYTHON|NODE_OPTIONS|HTTP_PROXY)/.test(key))).toBe(false);
     expect(children[0]!.exitCode).toBe(0); expect(setup.close).toHaveBeenCalledOnce(); expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("saves a refresh agy 1.6 wrote to its unified token file and leaves no token files behind", async () => {
+    const home = await fixture("unified-rotation");
+    const canonical = { client_id: "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com", refresh_token: "staged-refresh",
+      token_uri: "https://oauth2.googleapis.com/token",
+      scopes: ["https://www.googleapis.com/auth/cloud-platform", "https://www.googleapis.com/auth/userinfo.email", "https://www.googleapis.com/auth/aicode", "openid"],
+      auth_method: "consumer" };
+    await mkdir(join(home, "antigravity-acp"), { mode: 0o700 });
+    await writeFile(join(home, "antigravity-acp", "acp_token.json"), JSON.stringify(canonical), { mode: 0o600 });
+    await discoverAntigravityModels(home);
+    expect(JSON.parse(await readFile(join(home, "antigravity-acp", "acp_token.json"), "utf8")).refresh_token).toBe("unified-rotated-refresh");
+    for (const name of ["antigravity-oauth-token", "antigravity-oauth-token-unified", "antigravity-oauth-token-unified-session"]) {
+      await expect(stat(join(home, "antigravity-cli", name))).rejects.toMatchObject({ code: "ENOENT" });
+    }
   });
 
   it.each(["wrong-agent", "wrong-version", "wrong-id", "duplicate", "unknown-default", "bad-label", "auto-model", "many-models", "empty-models", "bad-utf8", "overflow", "error"])("rejects %s and retires the process without exposing native text", async mode => {

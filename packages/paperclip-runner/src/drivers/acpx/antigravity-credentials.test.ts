@@ -53,6 +53,28 @@ it("fences refresh owners, preserves native rotation, scrubs live files and remo
   } finally { await first.close(); }
 });
 
+it("saves a rotation agy 1.6 wrote to its unified token file, and scrubs every token file", async () => {
+  const root = await home(), directory = join(root, "antigravity-acp"), cliDirectory = join(root, "antigravity-cli");
+  const staged = join(cliDirectory, "antigravity-oauth-token"), unified = join(cliDirectory, "antigravity-oauth-token-unified");
+  const lease = await stageManagedAntigravityCredential({ agentHomeDirectory: root, environment: { [ANTIGRAVITY_AUTH_ENV]: credential } });
+  // agy 1.6 leaves the staged file as it was and saves the refreshed token beside it.
+  await writeFile(unified, cliTokenJson("unified-rotation"), { mode: 0o600 });
+  await writeFile(`${unified}-session`, "", { mode: 0o600 });
+  await lease.close();
+  expect(await readFile(join(directory, "auth-refresh.json"), "utf8")).toBe(credential.replace("fixture-refresh", "unified-rotation"));
+  for (const path of [staged, unified, `${unified}-session`]) await expect(stat(path)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("removes a unified token a previous run left behind before staging", async () => {
+  const root = await home(), unified = join(root, "antigravity-cli", "antigravity-oauth-token-unified");
+  const first = await stageManagedAntigravityCredential({ agentHomeDirectory: root, environment: { [ANTIGRAVITY_AUTH_ENV]: credential } });
+  await first.close();
+  await writeFile(unified, cliTokenJson("another-account"), { mode: 0o600 });
+  const second = await stageManagedAntigravityCredential({ agentHomeDirectory: root, environment: { [ANTIGRAVITY_AUTH_ENV]: credential } });
+  try { await expect(stat(unified)).rejects.toMatchObject({ code: "ENOENT" }); }
+  finally { await second.close(); }
+});
+
 it("retains ownership when a token is replaced by a symlink, and never reads its target", async () => {
   const root = await home(), token = join(root, "antigravity-cli", "antigravity-oauth-token");
   const input = { agentHomeDirectory: root, environment: { [ANTIGRAVITY_AUTH_ENV]: credential } };

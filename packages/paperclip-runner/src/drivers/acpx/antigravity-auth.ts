@@ -24,6 +24,14 @@ const CLI_CALLBACK_ORIGIN = "https://antigravity.google";
 const CLI_CALLBACK_PATHNAME = "/oauth-callback";
 export const ANTIGRAVITY_CLI_TOKEN_DIR = "antigravity-cli";
 export const ANTIGRAVITY_CLI_TOKEN_FILE = "antigravity-oauth-token";
+/** agy 1.6 saves a new login or a refreshed token here and leaves `antigravity-oauth-token` as it was. */
+export const ANTIGRAVITY_CLI_UNIFIED_TOKEN_FILE = "antigravity-oauth-token-unified";
+/** Read the newest copy first: Paperclip stages only the legacy file, so a unified file is agy's own write. */
+export const ANTIGRAVITY_CLI_TOKEN_READ_ORDER = [ANTIGRAVITY_CLI_UNIFIED_TOKEN_FILE, ANTIGRAVITY_CLI_TOKEN_FILE] as const;
+/** Every file in which agy may keep a Google token. Staging and cleanup remove all of them. */
+export const ANTIGRAVITY_CLI_TOKEN_FILES = [
+  ANTIGRAVITY_CLI_TOKEN_FILE, ANTIGRAVITY_CLI_UNIFIED_TOKEN_FILE, `${ANTIGRAVITY_CLI_UNIFIED_TOKEN_FILE}-session`,
+] as const;
 const MAX_BYTES = 64 * 1024;
 const MAX_REDIRECT_URL_LENGTH = 4096;
 const MAX_REDIRECT_CODE_LENGTH = 2048;
@@ -201,6 +209,18 @@ async function readPrivateTokenFile(parent: string, filename: string): Promise<s
   } finally { await file.close(); }
 }
 
+/** The newest Google token agy saved in `cliDir`: its unified file when present, else the staged legacy file. */
+async function readAntigravityCliToken(cliDir: string): Promise<string> {
+  try { return await readPrivateTokenFile(cliDir, ANTIGRAVITY_CLI_UNIFIED_TOKEN_FILE); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+  return readPrivateTokenFile(cliDir, ANTIGRAVITY_CLI_TOKEN_FILE);
+}
+
+/** Remove every file in which agy may keep a Google token. */
+async function removeAntigravityCliTokens(cliDir: string): Promise<void> {
+  for (const name of ANTIGRAVITY_CLI_TOKEN_FILES) await rm(join(cliDir, name), { force: true });
+}
+
 async function credentialFile(home: string): Promise<string> {
   await checkAntigravityPrivateHome(home);
   return sanitizeAntigravityCredential(await readPrivateTokenFile(join(home, "antigravity-acp"), "acp_token.json"));
@@ -282,17 +302,17 @@ async function syncAndCleanConsumerCliToken(
 ): Promise<void> {
   if (!staged) return;
   try {
-    const rawCli = await readPrivateTokenFile(staged.cliDir, ANTIGRAVITY_CLI_TOKEN_FILE);
+    const rawCli = await readAntigravityCliToken(staged.cliDir);
     const parsedCli = canonicalAntigravityCredentialFromCliToken(rawCli, staged.credential);
     if (parsedCli.credential !== staged.credential && !staged.rotationSaved) {
       await writeCanonicalCredentialFile(home, parsedCli.credential);
     }
-    await rm(staged.cliTokenPath, { force: true }).catch(() => undefined);
+    await removeAntigravityCliTokens(staged.cliDir).catch(() => undefined);
   } catch (cleanupError) {
     if ((cleanupError as NodeJS.ErrnoException).code === "ENOENT") {
       // Already absent.
     } else if (staged.rotationSaved) {
-      await rm(staged.cliTokenPath, { force: true }).catch(() => undefined);
+      await removeAntigravityCliTokens(staged.cliDir).catch(() => undefined);
     }
   }
 }
@@ -363,7 +383,7 @@ async function refreshConsumerCredentialWithAgy(
     if (!dirStat.isDirectory() || dirStat.isSymbolicLink() || dirStat.uid !== process.getuid?.() || (dirStat.mode & 0o077) !== 0) {
       throw new Error("Invalid Antigravity credential");
     }
-    await rm(cliTokenPath, { force: true });
+    await removeAntigravityCliTokens(cliDir);
     await writeFile(cliTokenPath, antigravityCliStoredTokenFromCanonical(credential), { flag: "wx", mode: 0o600 });
     stagedTemporary = true;
     signal.throwIfAborted();
@@ -437,13 +457,13 @@ async function refreshConsumerCredentialWithAgy(
       throw error;
     }
     await lease.close(); lease = undefined;
-    const rawCli = await readPrivateTokenFile(cliDir, ANTIGRAVITY_CLI_TOKEN_FILE);
+    const rawCli = await readAntigravityCliToken(cliDir);
     const parsedCli = canonicalAntigravityCredentialFromCliToken(rawCli, credential);
     if (parsedCli.credential !== credential) {
       await writeCanonicalCredentialFile(home, parsedCli.credential);
     }
     rotationSaved = true;
-    await rm(cliTokenPath, { force: true });
+    await removeAntigravityCliTokens(cliDir);
     stagedTemporary = false;
     if (!parsedCli.accessToken || parsedCli.accessToken === "expired") throw new Error(LOGIN_ERROR);
     const accountEmail = await fetchGoogleAccountEmail(parsedCli.accessToken, outerSignal);
@@ -496,7 +516,7 @@ export async function verifyAntigravityCredential(home: string, options: { signa
     let effectiveCredential = credential;
     let rawCli: string | null = null;
     try {
-      rawCli = await readPrivateTokenFile(join(home, ANTIGRAVITY_CLI_TOKEN_DIR), ANTIGRAVITY_CLI_TOKEN_FILE);
+      rawCli = await readAntigravityCliToken(join(home, ANTIGRAVITY_CLI_TOKEN_DIR));
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
@@ -579,6 +599,8 @@ export function startAntigravityBrowserLogin(home: string, options: { onFailure?
       if (!cliDirStat.isDirectory() || cliDirStat.isSymbolicLink() || cliDirStat.uid !== process.getuid?.() || (cliDirStat.mode & 0o777) !== 0o700) {
         throw new Error("Invalid Antigravity private home");
       }
+      // Only a token this sign-in writes may be captured as its result.
+      await removeAntigravityCliTokens(cliDir);
       const installation = await Promise.resolve().then(() =>
         verifyNativeAcpxInstallation(antigravityNativeDistributionSpec(process.platform, process.arch, ["--login", "--gemini-dir", home, "--disable-telemetry"])),
       ).catch(() => { throw new AntigravityRuntimeUnavailableError(); });
@@ -707,14 +729,14 @@ export function startAntigravityBrowserLogin(home: string, options: { onFailure?
       await lease.close(); lease = undefined;
       if (failure || controller.signal.aborted) throw new Error(LOGIN_ERROR);
 
-      // Convert `agy`'s `antigravity-oauth-token` to Paperclip's canonical `acp_token.json` and verify identity.
-      const cliTokenPath = join(home, ANTIGRAVITY_CLI_TOKEN_DIR, ANTIGRAVITY_CLI_TOKEN_FILE);
-      const rawCliToken = await readPrivateTokenFile(join(home, ANTIGRAVITY_CLI_TOKEN_DIR), ANTIGRAVITY_CLI_TOKEN_FILE);
+      // Convert `agy`'s token (its unified file on 1.6+) to Paperclip's canonical `acp_token.json` and verify identity.
+      const cliTokenDir = join(home, ANTIGRAVITY_CLI_TOKEN_DIR);
+      const rawCliToken = await readAntigravityCliToken(cliTokenDir);
       const converted = canonicalAntigravityCredentialFromCliToken(rawCliToken);
       if (!converted.accessToken || converted.accessToken === "expired") throw new Error(LOGIN_ERROR);
       const accountEmail = await fetchGoogleAccountEmail(converted.accessToken, controller.signal);
       await writeCanonicalCredentialFile(home, converted.credential);
-      await rm(cliTokenPath, { force: true });
+      await removeAntigravityCliTokens(cliTokenDir);
       verifiedCredentials.set(home, { credential: converted.credential, accountEmail });
       if (controller.signal.aborted) throw new Error(LOGIN_ERROR);
       state.outcome = "success";

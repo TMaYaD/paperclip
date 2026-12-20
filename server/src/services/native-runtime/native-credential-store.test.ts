@@ -8,7 +8,7 @@ import { createNativeCredentialStore } from "./native-credential-store.js";
 
 const execute = promisify(execFile), roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
-async function fixture(target: "local" | "ssh" | "sandbox", filename: "auth.json" | "acp_token.json" = "auth.json") {
+async function fixture(target: "local" | "ssh" | "sandbox", filename: "auth.json" | "acp_token.json" | "antigravity-oauth-token" = "auth.json") {
   const root = await realpath(await mkdtemp(join(tmpdir(), "native-credential-store-"))); roots.push(root);
   const localHome = join(root, "local"), remoteHome = join(root, "remote");
   await mkdir(localHome); await mkdir(remoteHome);
@@ -49,6 +49,25 @@ it.each(["local", "ssh", "sandbox"] as const)("reads and removes antigravity acp
   expect(await store.read()).toBe('{"refresh_token":"synthetic"}');
   await store.remove();
   await expect(store.read()).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it.each(["local", "ssh", "sandbox"] as const)("reads the token agy 1.6 saved to its unified file on %s targets and removes every token file", async target => {
+  const { home, store } = await fixture(target, "antigravity-oauth-token");
+  await writeFile(join(home, "antigravity-oauth-token"), '{"token":{"refresh_token":"staged"}}', { mode: 0o600 });
+  await writeFile(join(home, "antigravity-oauth-token-unified"), '{"token":{"refresh_token":"refreshed"}}', { mode: 0o600 });
+  await writeFile(join(home, "antigravity-oauth-token-unified-session"), "", { mode: 0o600 });
+  expect(await store.read()).toBe('{"token":{"refresh_token":"refreshed"}}');
+  await store.remove();
+  for (const name of ["antigravity-oauth-token", "antigravity-oauth-token-unified", "antigravity-oauth-token-unified-session"]) {
+    await expect(execute("test", ["-e", join(home, name)])).rejects.toBeDefined();
+  }
+  await expect(store.read()).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it.each(["local", "ssh", "sandbox"] as const)("reads the staged antigravity token on %s targets when agy wrote no unified file", async target => {
+  const { home, store } = await fixture(target, "antigravity-oauth-token");
+  await writeFile(join(home, "antigravity-oauth-token"), '{"token":{"refresh_token":"staged"}}', { mode: 0o600 });
+  expect(await store.read()).toBe('{"token":{"refresh_token":"staged"}}');
 });
 
 it.each(["local", "ssh", "sandbox"] as const)("rejects unsafe %s files without falling back to another credential", async target => {
