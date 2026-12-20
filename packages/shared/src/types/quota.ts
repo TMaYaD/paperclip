@@ -1,3 +1,5 @@
+import type { QuotaModelSelector } from "../quota-models.js";
+
 /** a single rate-limit or usage window returned by a provider quota API */
 export interface QuotaWindow {
   /** stable machine key (e.g. "five_hour", "seven_day"), null when the window has no known key */
@@ -12,6 +14,8 @@ export interface QuotaWindow {
   valueLabel: string | null;
   /** optional supporting text, e.g. reset details or provider-specific notes */
   detail?: string | null;
+  /** The models this window covers; absent means the whole account (see quota-models.ts). */
+  models?: QuotaModelSelector | null;
 }
 
 /** result for one provider from the quota-windows endpoint */

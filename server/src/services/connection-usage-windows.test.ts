@@ -85,6 +85,20 @@ describe("connection usage windows", () => {
     expect(result.windows.map((window) => [window.key, window.usedPercent])).toEqual([["five_hour", 60], ["one_day", 5], ["thirty_day", 70]]);
   });
 
+  it("keeps model limits as their own windows beside the account window, and drops non-model scopes", () => {
+    const opus = { families: ["opus"] };
+    const result = usageToQuotaResult(usage({ limits: [
+      entry(604800, 40),
+      { ...entry(604800, 70, "seven_day_opus"), models: opus },
+      { ...entry(604800, 90, "model:claude-opus"), models: opus },
+      { ...entry(604800, 20, "seven_day_sonnet"), models: { families: ["sonnet"] } },
+      entry(604800, 99, "code_review"),
+    ] }));
+    expect(result.windows.map((window) => [window.key, window.usedPercent, window.models ?? null])).toEqual([
+      ["seven_day", 40, null], ["seven_day", 90, opus], ["seven_day", 20, { families: ["sonnet"] }],
+    ]);
+  });
+
   it("keeps the last good read while a refresh fails", async () => {
     let ok = true;
     const read = createConnectionUsageReader({} as never, {

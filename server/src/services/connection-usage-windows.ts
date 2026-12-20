@@ -25,21 +25,25 @@ import {
 } from "./quota-windows.js";
 
 /**
- * Account-wide usage windows of one AI connection, keyed by length so that
- * subscription budget rules read the same window on every provider: the
- * provider's 5-hour session, daily, weekly or monthly allowance. Model- or
- * feature-scoped limits stay out; they do not describe the account.
+ * Usage windows of one AI connection, keyed by length so that subscription
+ * budget rules read the same window on every provider: the provider's 5-hour
+ * session, daily, weekly or monthly allowance. Account-wide limits and model
+ * limits (those with a `models` selector) become windows; the gate applies a
+ * model window only to runs on its models. Feature, surface and overage
+ * scopes stay out; they do not meter a run's model.
  */
 export function usageToQuotaResult(usage: AiConnectionUsage): ProviderQuotaResult {
   const windows = new Map<string, QuotaWindow>();
   for (const entry of usage.limits) {
-    if (entry.scope != null) continue;
+    if (entry.scope != null && !entry.models) continue;
     const key = quotaWindowKeyForDuration(entry.windowDurationSeconds);
     if (!key || entry.usedPercent == null) continue;
-    const previous = windows.get(key);
-    // Two account-wide limits of one length: the tighter one decides admission.
+    const identity = `${key}\u0000${entry.models ? JSON.stringify(entry.models) : ""}`;
+    const previous = windows.get(identity);
+    // Two limits of one length for the same models: the tighter one decides admission.
     if (previous && (previous.usedPercent ?? -1) >= entry.usedPercent) continue;
-    windows.set(key, { key, label: entry.label, usedPercent: entry.usedPercent, resetsAt: entry.resetsAt, valueLabel: null });
+    windows.set(identity, { key, label: entry.label, usedPercent: entry.usedPercent, resetsAt: entry.resetsAt, valueLabel: null,
+      ...(entry.models ? { models: entry.models } : {}) });
   }
   return {
     provider: usage.provider,

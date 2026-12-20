@@ -95,6 +95,37 @@ describe("connection usage probes", () => {
     expect(result.limits[6]).toMatchObject({ scope: "surface:chat", usedPercent: 0.5, windowDurationSeconds: null });
   });
 
+  it("marks model limits with the models they cover, and leaves surface, group-only and feature scopes unmarked", async () => {
+    const claude = await probeAiConnectionUsage({ provider: "anthropic", method: "subscription" }, "token", {
+      request: fixture({ five_hour: { utilization: 15 }, seven_day: { utilization: 25 }, seven_day_opus: { utilization: 70 },
+        seven_day_oauth_apps: { utilization: 5 },
+        limits: [
+          { kind: "weekly_scoped", percent: 100, scope: { model: { id: "sonnet", display_name: "Sonnet" }, surface: null } },
+          { kind: "weekly_scoped", percent: 40, scope: { model: { id: "sonnet" }, surface: "code" } },
+          { kind: "weekly_scoped", percent: 0, scope: { model: { id: null, display_name: null }, surface: null } },
+          { kind: "session", group: "other", percent: 12, scope: null },
+        ],
+      }),
+    });
+    const byScope = (scope: string) => claude.limits.find((entry) => entry.scope === scope);
+    expect(claude.limits.find((entry) => entry.id === "five_hour")?.models).toBeUndefined();
+    expect(claude.limits.find((entry) => entry.id === "seven_day_opus")?.models).toEqual({ families: ["opus"] });
+    expect(claude.limits.find((entry) => entry.id === "seven_day_oauth_apps")?.models).toBeUndefined();
+    expect(byScope("model:sonnet")?.models).toEqual({ families: ["sonnet"], names: ["Sonnet"] });
+    expect(byScope("model:sonnet · surface:code")?.models).toBeUndefined();
+    expect(claude.limits.find((entry) => entry.scope?.startsWith("weekly_scoped."))?.models).toBeUndefined();
+    expect(byScope("group:other")?.models).toBeUndefined();
+
+    const codex = await probeAiConnectionUsage({ provider: "openai", method: "subscription" }, auth, { request: fixture({
+      rate_limit: { primary_window: { used_percent: 1, limit_window_seconds: 18000 } },
+      code_review_rate_limit: { primary_window: { used_percent: 2, limit_window_seconds: 604800 } },
+      additional_rate_limits: [{ limit_name: "Spark", metered_feature: "spark", rate_limit: { primary_window: { used_percent: 3, limit_window_seconds: 18000 } } }],
+    }) });
+    expect(codex.limits.map((entry) => [entry.scope, entry.models ?? null])).toEqual([
+      [null, null], ["code_review", null], ["spark", { names: ["Spark"] }],
+    ]);
+  });
+
   it("reads structured Claude spend when legacy extra_usage is absent, with its currency and exponent", async () => {
     const result = await probeAiConnectionUsage({ provider: "anthropic", method: "subscription" }, "token", {
       request: fixture({ limits: [{ kind: "session", percent: 30 }], spend: {
