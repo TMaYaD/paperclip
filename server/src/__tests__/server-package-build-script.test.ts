@@ -98,10 +98,15 @@ describe("server package build script", () => {
       "pnpm --filter @paperclipai/paperclip-runner build",
     );
     // The fork stages ui-dist and skills first; the Runner vendor step must
-    // still run before tsc.
-    expect(packageJson.scripts?.build).toContain(
-      "pnpm run prepare:runner-vendor && node scripts/verify-runner-vendor-dependencies.mjs && tsc && ",
-    );
+    // still run before the TypeScript compile.
+    const build = packageJson.scripts?.build ?? "";
+    const vendor = build.indexOf("pnpm run prepare:runner-vendor");
+    const verify = build.indexOf("node scripts/verify-runner-vendor-dependencies.mjs");
+    // The compile step is `tsc` or the fork's run-tsc.mjs wrapper.
+    const compile = build.search(/\btsc\b/);
+    expect(vendor).toBeGreaterThanOrEqual(0);
+    expect(verify).toBeGreaterThan(vendor);
+    expect(compile).toBeGreaterThan(verify);
     expect(packageJson.scripts?.build).toContain(
       "cp -Rf ../packages/paperclip-runner/dist/. dist/vendor/paperclip-runner/",
     );

@@ -193,7 +193,7 @@ describeEmbeddedPostgres("heartbeat responsible-user invariant", () => {
     expect(mockAdapterExecute).toHaveBeenCalledOnce();
   });
 
-  it.each(["todo", "done"] as const)("dispatches an interrupted queue on a %s task under the clicking operator through the real startup path", async (status) => {
+  it.each(["todo", "done"] as const)("resolves an interrupted queue on a %s task under the clicking operator through the real startup path", async (status) => {
     const { companyId, agentId, ownerUserId } = await seedCompany();
     const operatorId = `operator-${randomUUID()}`, issueId = randomUUID(), commentId = randomUUID(), queueId = randomUUID();
     await db.insert(authUsers).values({
@@ -213,6 +213,18 @@ describeEmbeddedPostgres("heartbeat responsible-user invariant", () => {
     });
     await heartbeat.resumeQueuedCommentInterrupt(companyId, queueId);
     const [receipt] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, queueId));
+    if (status === "done") {
+      // A terminal task settles the parked interrupt once instead of
+      // dispatching it. The saved comment stays on the issue and no run
+      // starts, because an interrupt cannot apply to a closed task.
+      expect(receipt.status).toBe("cancelled");
+      expect(receipt.error).toMatch(/terminal task/);
+      expect(receipt.runId).toBeNull();
+      expect(await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.companyId, companyId))).toEqual([]);
+      expect(mockAdapterExecute).not.toHaveBeenCalled();
+      expect((await db.select().from(issueComments).where(eq(issueComments.id, commentId)))[0].authorUserId).toBe(ownerUserId);
+      return;
+    }
     expect(receipt.status).toBe("coalesced");
     const completed = await waitForRun(db, receipt.runId!);
     expect(completed?.error).toBeNull();
@@ -230,10 +242,14 @@ describeEmbeddedPostgres("heartbeat responsible-user invariant", () => {
   });
 
   it.each([
-    { status: "cancelled", explicitSend: true, paused: false },
-    { status: "done", explicitSend: false, paused: false },
-    { status: "done", explicitSend: true, paused: true },
-  ] as const)("keeps saved input held on $status with explicit Send=$explicitSend", async ({ status, explicitSend, paused }) => {
+    // An explicit Send on a terminal task settles the parked wake once.
+    { status: "cancelled", explicitSend: true, paused: false, settled: true },
+    // Without an explicit Send the saved follow-up stays parked for later.
+    { status: "done", explicitSend: false, paused: false, settled: false },
+    { status: "done", explicitSend: true, paused: false, settled: true },
+    // A paused agent still holds a saved follow-up that was never sent.
+    { status: "todo", explicitSend: true, paused: true, settled: false },
+  ] as const)("keeps saved input held on $status with explicit Send=$explicitSend", async ({ status, explicitSend, paused, settled }) => {
     const { companyId, agentId, ownerUserId } = await seedCompany();
     const issueId = randomUUID(), commentId = randomUUID(), queueId = randomUUID();
     await db.insert(issues).values({ id: issueId, companyId, title: "Saved follow-up", status,
@@ -252,10 +268,18 @@ describeEmbeddedPostgres("heartbeat responsible-user invariant", () => {
     } else if (explicitSend) await heartbeat.resumeQueuedCommentInterrupt(companyId, queueId);
     else await heartbeat.resumeExecutionWaitComments({ companyId, requestId: queueId });
     const [receipt] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, queueId));
-    expect(receipt).toMatchObject({ status: "deferred_issue_execution", runId: null });
+    if (settled) {
+      expect(receipt).toMatchObject({ status: "cancelled", runId: null });
+      expect(receipt.error).toMatch(/terminal task/);
+    } else {
+      expect(receipt).toMatchObject({ status: "deferred_issue_execution", runId: null });
+    }
     expect(await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.companyId, companyId))).toEqual([]);
     expect(mockAdapterExecute).not.toHaveBeenCalled();
     expect((await db.select().from(issues).where(eq(issues.id, issueId)))[0].status).toBe(status);
+    // Settling or holding the wake never touches the saved comment itself.
+    expect((await db.select().from(issueComments).where(eq(issueComments.id, commentId)))[0].body)
+      .toBe("Show the unread count as a number");
   });
 
   it("keeps a board manual wake under its caller even when it adopts someone else's queue", async () => {

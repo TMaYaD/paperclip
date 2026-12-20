@@ -608,9 +608,11 @@ one verified provider pack. Report sanitization and AWS history publication
 explicitly check out the trusted workflow commit. The report applies the
 reviewed, hash-pinned `report-lock.patch` to the committed lock before its
 frozen install. It does not resolve registry versions at run time or accept a
-worker target lock. The patch changes existing package patch identities and
-links the already declared yaml dependency; existing package tarball integrity entries
-stay unchanged. The correction adds exactly yaml@2.9.1 with pinned integrity. The
+worker target lock. The patch carries an offline correction only while the
+committed lock does not already resolve every declared manifest; once it does,
+the patch is empty and the committed lock is itself the reviewed output. The
+patch hash is authenticated on every install, so a tampered patch fails before
+the install. The
 trusted authorization job rejects unknown locks before paid work. Manual history
 publication uses the same reviewed correction. Qualification image builds apply
 it only to a target equal to the workflow revision; other targets keep their own
