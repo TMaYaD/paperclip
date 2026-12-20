@@ -226,6 +226,7 @@ jobs:
           PR_BODY
             pr_url="$(gh pr create \
               --head "$BRANCH" \
+              --base "$BASE_BRANCH" \
               --title "chore(lockfile): refresh pnpm lockfiles" \
               --body-file "$pr_body_file")"
             echo "Created new PR: $pr_url"
