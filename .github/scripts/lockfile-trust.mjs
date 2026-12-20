@@ -35,6 +35,8 @@ export const PROVIDER_LOCKFILES = [
 ];
 export const LOCKFILES = [LOCKFILE, ...PROVIDER_LOCKFILES];
 export const REPORT_LOCK_FILES = ['tests/runner-e2e/report-lock.json', 'tests/runner-e2e/report-lock.patch'];
+// The SHA-256 of an empty patch. A reviewed proof with no correction has this hash.
+export const EMPTY_PATCH_SHA256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
 export const DEPENDABOT_LOGIN = 'dependabot[bot]';
 export const REFRESH_BRANCH = 'chore/refresh-lockfile';
 export const REFRESH_PR_AUTHOR = 'github-actions[bot]';
@@ -69,12 +71,33 @@ export function findDependabotLockCommit({ lockBlob, commits, lockBlobAt }) {
 }
 
 /**
+ * The reporting-lock proof that a pull request would commit, and whether the pull request
+ * left the committed lock alone. A proof that names exactly the committed lock, with no
+ * correction, cannot change what a paid evaluation installs: it re-pins the lock the
+ * repository already ships.
+ */
+export function readProofPin(readFileAt) {
+  let policy;
+  try { policy = JSON.parse(readFileAt('tests/runner-e2e/report-lock.json')); }
+  catch { return null; }
+  if (typeof policy?.inputSha256 !== 'string' || typeof policy?.outputSha256 !== 'string') return null;
+  if (typeof policy?.patchSha256 !== 'string') return null;
+  return {
+    inputSha256: policy.inputSha256,
+    outputSha256: policy.outputSha256,
+    patchSha256: policy.patchSha256,
+    emptyPatch: policy.patchSha256 === EMPTY_PATCH_SHA256,
+  };
+}
+
+/**
  * Classify the lock-content change in a pull request.
  * `dependabotLockCommits` maps each changed lockfile to the verified Dependabot commit that holds
  * its exact bytes, or to null.
- * @returns {{ allowed: boolean, writer: 'none' | 'dependabot' | 'refresh-bot', reason: string }}
+ * `proofPin` describes the reporting-lock proof the pull request commits.
+ * @returns {{ allowed: boolean, writer: 'none' | 'dependabot' | 'refresh-bot' | 'proof-repin', reason: string }}
  */
-export function classifyPullRequest({ changedPaths, author, headRepo, baseRepo, headRef, dependabotLockCommits = {} }) {
+export function classifyPullRequest({ changedPaths, author, headRepo, baseRepo, headRef, dependabotLockCommits = {}, proofPin = null }) {
   const changedLockfiles = LOCKFILES.filter((file) => changedPaths.includes(file));
   const proofChanged = changedPaths.some((file) => REPORT_LOCK_FILES.includes(file));
   if (changedLockfiles.length === 0 && !proofChanged) {
@@ -100,9 +123,32 @@ export function classifyPullRequest({ changedPaths, author, headRepo, baseRepo, 
       reason: changedLockfiles.map((file) => `${file} matches verified Dependabot commit ${dependabotLockCommits[file]}.`).join(' ') };
   }
 
+  // Re-pinning the proof is not a lock change: the proof names the lock this pull request
+  // left alone, with no correction, so a paid evaluation still installs the committed lock.
+  if (changedLockfiles.length === 0 && proofChanged && proofPin?.unchangedLock
+      && proofPin.inputSha256 === proofPin.lockSha256 && proofPin.outputSha256 === proofPin.lockSha256
+      && proofPin.emptyPatch) {
+    return { allowed: true, writer: 'proof-repin',
+      reason: `The reporting-lock proof re-pins the unchanged committed lock ${proofPin.lockSha256}.` };
+  }
+
   const files = [...changedLockfiles, ...REPORT_LOCK_FILES.filter((file) => changedPaths.includes(file))];
   return { allowed: false, writer: 'none',
     reason: `Do not commit ${files.join(', ')} in pull requests. CI owns lockfile updates.` };
+}
+
+/**
+ * Pick the merged pull request that carries a lock change on the default branch.
+ * A pull request from this repository that GitHub merged into the default branch is
+ * this repository's reviewed trunk, so the lock it carries is the baseline the lockfile
+ * refresh may re-pin the reporting-lock proof to. Dependabot pull requests are excluded:
+ * they need the stricter verification above.
+ */
+export function findMergedRepositoryPull(pulls, defaultBranch, repository) {
+  return pulls.find((pull) => Boolean(pull?.merged_at)
+    && pull.user?.login !== DEPENDABOT_LOGIN
+    && pull.base?.ref === defaultBranch
+    && pull.head?.repo?.full_name === repository) ?? null;
 }
 
 /**
@@ -172,9 +218,25 @@ function checkPullRequest() {
     }
   }
 
+  // The proof this pull request would commit, and whether it left the committed lock alone.
+  const proofPin = readProofPin((file) => {
+    const bytes = execFileSync('git', ['show', `${headSha}:${file}`], { cwd: process.cwd(), maxBuffer: 8 * 1024 * 1024 });
+    return bytes.toString('utf8');
+  });
+  let proof = proofPin;
+  if (proof) {
+    try {
+      const lockSha256 = createHash('sha256').update(
+        execFileSync('git', ['show', `${headSha}:${LOCKFILE}`], { maxBuffer: 64 * 1024 * 1024 })).digest('hex');
+      const baseLockSha256 = createHash('sha256').update(
+        execFileSync('git', ['show', `${baseSha}:${LOCKFILE}`], { maxBuffer: 64 * 1024 * 1024 })).digest('hex');
+      proof = { ...proof, lockSha256, unchangedLock: lockSha256 === baseLockSha256 };
+    } catch { proof = null; }
+  }
+
   const result = classifyPullRequest({
     changedPaths, author, headRepo: process.env.HEAD_REPO ?? '', baseRepo: repository,
-    headRef: process.env.HEAD_REF ?? '', dependabotLockCommits,
+    headRef: process.env.HEAD_REF ?? '', dependabotLockCommits, proofPin: proof,
   });
   console.log(result.reason);
   writeOutputs({ writer: result.writer });
@@ -185,11 +247,13 @@ function checkPullRequest() {
 }
 
 /**
- * On master: report the committed lockfile's SHA-256 when its last change is a GitHub-signed merge
- * of a Dependabot pull request whose head lockfile bytes come from a verified Dependabot commit.
- * When master's lockfile moved after Dependabot's commit, GitHub's merge combines the two trusted
- * lockfiles, so the merged bytes can differ from Dependabot's. The refresh then records the
- * resolution of that merged lock as the reviewed correction. Otherwise report nothing.
+ * On the default branch: report the committed lockfile's SHA-256 when its last change came
+ * through a pull request this repository merged into the default branch. A Dependabot pull
+ * request needs the stricter check: GitHub signed the merge and the head lockfile bytes come
+ * from a verified Dependabot commit. When the default branch's lockfile moved after
+ * Dependabot's commit, GitHub's merge combines the two trusted lockfiles, so the merged bytes
+ * can differ from Dependabot's. The refresh then records the resolution of that merged lock as
+ * the reviewed correction. Otherwise report nothing.
  */
 function checkMerged() {
   const repository = required('GITHUB_REPOSITORY');
@@ -199,14 +263,27 @@ function checkMerged() {
   const pull = lockCommit
     ? findMergedDependabotPull(JSON.parse(run('gh', ['api', `repos/${repository}/commits/${lockCommit}/pulls`])), lockCommit, defaultBranch)
     : null;
-  if (pull && !isGitHubSignedCommit(JSON.parse(run('gh', ['api', `repos/${repository}/commits/${lockCommit}`])))) {
-    console.log(`::warning title=Unverified Dependabot merge::${lockCommit} is not a GitHub-signed merge of #${pull.number}. The reporting-lock proof is not renewed.`);
-    writeOutputs({ trusted_lock_sha256: '', dependabot_pr: String(pull.number) });
+  if (!pull) {
+    // The last lock change is not a Dependabot merge. A pull request from this repository
+    // that GitHub merged into the default branch is the reviewed trunk, so the committed
+    // lock is the baseline the proof may name. This fork merges its own reviewed pull
+    // requests with its bot account, so those merge commits are not GitHub-signed.
+    const merged = lockCommit
+      ? findMergedRepositoryPull(JSON.parse(run('gh', ['api', `repos/${repository}/commits/${lockCommit}/pulls`])), defaultBranch, repository)
+      : null;
+    if (!merged) {
+      console.log(`The last ${LOCKFILE} change on ${defaultBranch} is not a merged pull request.`);
+      writeOutputs({ trusted_lock_sha256: '', dependabot_pr: '' });
+      return;
+    }
+    const lockSha256 = createHash('sha256').update(execFileSync('git', ['show', `HEAD:${LOCKFILE}`])).digest('hex');
+    console.log(`${LOCKFILE} on ${defaultBranch} came from the merged pull request #${merged.number} in this repository.`);
+    writeOutputs({ trusted_lock_sha256: lockSha256, dependabot_pr: '' });
     return;
   }
-  if (!pull) {
-    console.log(`The last ${LOCKFILE} change on ${defaultBranch} is not a merged Dependabot pull request.`);
-    writeOutputs({ trusted_lock_sha256: '', dependabot_pr: '' });
+  if (!isGitHubSignedCommit(JSON.parse(run('gh', ['api', `repos/${repository}/commits/${lockCommit}`])))) {
+    console.log(`::warning title=Unverified Dependabot merge::${lockCommit} is not a GitHub-signed merge of #${pull.number}. The reporting-lock proof is not renewed.`);
+    writeOutputs({ trusted_lock_sha256: '', dependabot_pr: String(pull.number) });
     return;
   }
 
