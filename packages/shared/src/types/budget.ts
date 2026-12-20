@@ -18,6 +18,12 @@ export interface BudgetPolicy {
    * subscription rules always have one.
    */
   connectionFilter?: string;
+  /**
+   * Subscription rules only: "" applies the rule to runs on every model; a model
+   * name ("opus", "gemini hydrogen") applies it only to runs on matching models,
+   * against the windows the provider meters for them.
+   */
+  modelFilter?: string;
   id: string;
   companyId: string;
   scopeType: BudgetScopeType;
@@ -51,6 +57,8 @@ export interface BudgetPolicySummary {
   connectionFilter?: string | null;
   /** Display name of the filtered connection, or null when it no longer exists. */
   connectionName?: string | null;
+  /** See `BudgetPolicy.modelFilter`; null or "" when the rule covers every model. */
+  modelFilter?: string | null;
   policyId: string;
   companyId: string;
   scopeType: BudgetScopeType;
@@ -172,6 +180,8 @@ export interface BudgetPolicyUpsertInput {
   provider?: string | null;
   /** See `BudgetPolicy.connectionFilter`. Required on new subscription rules (or name `provider` for its local credentials). */
   connectionFilter?: string | null;
+  /** See `BudgetPolicy.modelFilter`. Subscription rules only. */
+  modelFilter?: string | null;
   scopeType: BudgetScopeType;
   scopeId: string;
   metric?: BudgetMetric;

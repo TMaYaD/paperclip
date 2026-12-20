@@ -432,8 +432,9 @@ export interface HireApprovedHookResult {
 export interface QuotaWindow {
   /**
    * stable machine key for the window, independent of the display label.
-   * Known keys: "five_hour", "seven_day", "seven_day_sonnet", "seven_day_opus",
-   * "extra_usage", "credits". Null or omitted when the window has no known key.
+   * Known keys: "five_hour", "seven_day", "extra_usage", "credits". A model's
+   * own window uses its length key and names the model in `models`. Null or
+   * omitted when the window has no known key.
    */
   key?: string | null;
   /** human label, e.g. "5h", "7d", "Sonnet 7d", "Credits" */
@@ -446,6 +447,12 @@ export interface QuotaWindow {
   valueLabel: string | null;
   /** optional supporting text, e.g. reset details or provider-specific notes */
   detail?: string | null;
+  /**
+   * The models this window covers (exact ids, family keys, or display names);
+   * absent means the whole account. Same shape as `QuotaModelSelector` in
+   * `@paperclipai/shared`.
+   */
+  models?: { ids?: string[]; families?: string[]; names?: string[] } | null;
 }
 
 /** result for one provider from getQuotaWindows() */

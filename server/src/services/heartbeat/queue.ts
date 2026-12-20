@@ -48,7 +48,7 @@ import {
   hasInteractionContinuationWakeContext,
   isInteractionResolutionWakePayload,
 } from "./run-preparation.js";
-import { resolveExecutionWorkspaceReuseRequestForIssue } from "./workspaces.js";
+import { readConfiguredModelFromAdapterConfig, resolveExecutionWorkspaceReuseRequestForIssue } from "./workspaces.js";
 import {
   CHAT_COMPLETION_WAKE_REASON,
   isCompletedOnboardingHandoffWake,
@@ -1516,12 +1516,15 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
       return null;
     }
 
+    // Model windows (a flagship model's weekly limit) and model rules apply only to runs on that model.
+    const configuredModel = readConfiguredModelFromAdapterConfig(agent.adapterConfig as Record<string, unknown> | null);
     const subscriptionWait = await subscriptionWindowGate.evaluate({
       companyId: run.companyId,
       agentId: run.agentId,
       adapterType: agent.adapterType,
       projectId,
       connection,
+      model: configuredModel ? { id: configuredModel } : null,
     });
     if (subscriptionWait) {
       if (caseHandoffReceipt) return null;

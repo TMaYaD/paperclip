@@ -16,6 +16,10 @@ export const budgetPolicies = pgTable(
     // only usage on host credentials not managed by Connections, and an AI
     // Connection id counts only usage that ran on that connection.
     connectionFilter: text("connection_filter").notNull().default(""),
+    // subscription_percent only: "" applies the rule to runs on every model; a
+    // model name ("opus", "gemini hydrogen") applies it only to runs on matching
+    // models, against the windows the provider meters for them.
+    modelFilter: text("model_filter").notNull().default(""),
     windowKind: text("window_kind").notNull(),
     amount: integer("amount").notNull().default(0),
     // subscription_percent only: release quota at `pacePercent` per day/hour.
@@ -49,7 +53,7 @@ export const budgetPolicies = pgTable(
       table.windowKind,
       table.metric,
     ),
-    companyScopeMetricUniqueIdx: uniqueIndex("budget_policies_company_scope_metric_unique_idx").on(
+    companyScopeMetricUniqueIdx: uniqueIndex("budget_policies_company_scope_metric_model_unique_idx").on(
       table.companyId,
       table.scopeType,
       table.scopeId,
@@ -57,6 +61,7 @@ export const budgetPolicies = pgTable(
       table.windowKind,
       table.provider,
       table.connectionFilter,
+      table.modelFilter,
       table.progressive,
     ),
   }),

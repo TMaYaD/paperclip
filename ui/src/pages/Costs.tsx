@@ -1040,6 +1040,7 @@ export function Costs({
                     scopeType: rule.scopeType, scopeId: rule.scopeId, metric: "subscription_percent", windowKind: rule.windowKind,
                     connectionFilter: rule.connectionFilter ?? null, amount: rule.configuredAmount ?? rule.amount,
                     progressive: rule.progressive === true, pacePercent: rule.progressive ? rule.pacePercent ?? null : null, isActive,
+                    modelFilter: rule.modelFilter ?? null,
                   });
                   invalidateBudgetViews();
                 }}

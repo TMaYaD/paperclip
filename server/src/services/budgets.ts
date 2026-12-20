@@ -584,7 +584,7 @@ export function budgetServiceInTransaction(db: Db, publications: ActivityPublica
     // A provider-only row predates connection keys and reads that provider's local credentials.
     const key = policy.connectionFilter || (policy.provider ? `local:${policy.provider}` : "");
     const result = await readConnectionUsage(policy.companyId, key);
-    return observeSubscriptionWindow(result, windowKind);
+    return observeSubscriptionWindow(result, windowKind, policy.modelFilter || null);
   }
 
   async function buildPolicySummary(policy: PolicyRow): Promise<BudgetPolicySummary> {
@@ -656,6 +656,7 @@ export function budgetServiceInTransaction(db: Db, publications: ActivityPublica
       provider: policy.provider || null,
       connectionFilter: policy.connectionFilter || null,
       connectionName: await resolveConnectionFilterName(db, policy.companyId, policy.connectionFilter),
+      modelFilter: policy.modelFilter || null,
       metric: policy.metric as BudgetMetric,
       windowKind: policy.windowKind as BudgetWindowKind,
       amount,
@@ -1101,6 +1102,9 @@ export function budgetServiceInTransaction(db: Db, publications: ActivityPublica
         connectionProvider = connection.provider ?? "";
       }
       const provider = metric === "subscription_percent" ? connectionProvider : "";
+      // A model rule applies only to runs on matching models; "" covers every model.
+      const modelFilter = metric === "subscription_percent"
+        ? (input.modelFilter === undefined ? editing?.modelFilter ?? "" : input.modelFilter ?? "").trim() : "";
       // Subscription and connection rules are separate rows per scope, so they
       // are addressed by ID; the scope's base money budget is upserted by scope.
       const editableById = editing && (editing.metric === "subscription_percent" || editing.connectionFilter !== "");
@@ -1127,6 +1131,7 @@ export function budgetServiceInTransaction(db: Db, publications: ActivityPublica
             eq(budgetPolicies.windowKind, windowKind),
             eq(budgetPolicies.provider, provider),
             eq(budgetPolicies.connectionFilter, connectionFilter),
+            eq(budgetPolicies.modelFilter, modelFilter),
             eq(budgetPolicies.progressive, progressive),
           ),
         )
@@ -1152,6 +1157,7 @@ export function budgetServiceInTransaction(db: Db, publications: ActivityPublica
           .set({
             provider,
             connectionFilter,
+            modelFilter,
             windowKind,
             amount,
             progressive,
@@ -1178,6 +1184,7 @@ export function budgetServiceInTransaction(db: Db, publications: ActivityPublica
             metric,
             provider,
             connectionFilter,
+            modelFilter,
             windowKind,
             amount,
             progressive,
@@ -1274,6 +1281,7 @@ export function budgetServiceInTransaction(db: Db, publications: ActivityPublica
           windowKind: row.windowKind,
           provider: row.provider || null,
           connectionFilter: row.connectionFilter || null,
+          modelFilter: row.modelFilter || null,
           isActive: row.isActive,
           ...(existing && existing.isActive !== row.isActive ? { previousIsActive: existing.isActive } : {}),
           progressive: row.progressive,
@@ -1310,7 +1318,7 @@ export function budgetServiceInTransaction(db: Db, publications: ActivityPublica
         action: "budget.policy_deleted",
         entityType: "budget_policy",
         entityId: policyId,
-        details: { scopeType: policy.scopeType, scopeId: policy.scopeId, provider: policy.provider, connectionFilter: policy.connectionFilter || null, windowKind: policy.windowKind, amount: policy.amount, progressive: policy.progressive, pacePercent: policy.pacePercent },
+        details: { scopeType: policy.scopeType, scopeId: policy.scopeId, provider: policy.provider, connectionFilter: policy.connectionFilter || null, modelFilter: policy.modelFilter || null, windowKind: policy.windowKind, amount: policy.amount, progressive: policy.progressive, pacePercent: policy.pacePercent },
       });
     },
 

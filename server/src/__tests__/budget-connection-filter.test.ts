@@ -164,6 +164,32 @@ const support = await getEmbeddedPostgresTestSupport();
     expect(await evaluate(f.reviewerId)).toBeNull();
   });
 
+  it("keeps an all-models rule and a model rule side by side, and holds only runs on the model", async () => {
+    const f = await fixture();
+    const inAnHour = new Date(Date.now() + 3_600_000).toISOString();
+    const claude: ProviderQuotaResult = { provider: "anthropic", ok: true, observedAt: new Date().toISOString(), windows: [
+      { key: "seven_day", label: "Weekly limit", usedPercent: 40, resetsAt: inAnHour, valueLabel: null },
+      { key: "seven_day", label: "Opus weekly limit", usedPercent: 70, resetsAt: inAnHour, valueLabel: null, models: { families: ["opus"] } }] };
+    const budgets = budgetService(db, { readQuotaSnapshot: async () => ({ results: [claude], fetchedAt: new Date() }) });
+    const rule = { scopeType: "company" as const, scopeId: f.companyId, metric: "subscription_percent" as const, provider: "anthropic" as const,
+      windowKind: "provider_week" as const, progressive: false };
+    const all = await budgets.upsertPolicy(f.companyId, { ...rule, amount: 80 }, "board");
+    const opus = await budgets.upsertPolicy(f.companyId, { ...rule, amount: 60, modelFilter: " opus " }, "board");
+    expect(opus.policyId).not.toBe(all.policyId);
+    expect(opus).toMatchObject({ modelFilter: "opus", connectionFilter: "local:anthropic" });
+    expect(all.modelFilter ?? null).toBeNull();
+    await expect(budgets.upsertPolicy(f.companyId, { ...rule, amount: 50, modelFilter: "opus" }, "board")).rejects.toThrow(/already exists/);
+    // Each summary reads its own window: the account week, or the tighter of the account and Opus weeks.
+    const summaries = (await budgets.overview(f.companyId)).policies;
+    expect(summaries.find((entry) => entry.policyId === all.policyId)).toMatchObject({ observedAmount: 40 });
+    expect(summaries.find((entry) => entry.policyId === opus.policyId)).toMatchObject({ observedAmount: 70 });
+
+    const gate = subscriptionWindowGateService(db, { readConnectionUsage: async () => claude });
+    const evaluate = (model: string) => gate.evaluate({ companyId: f.companyId, agentId: f.reviewerId, adapterType: "claude_local", model: { id: model } });
+    expect(await evaluate("claude-opus-5-5")).toMatchObject({ policyId: opus.policyId, usedPercent: 70, limitPercent: 60 });
+    expect(await evaluate("claude-sonnet-5-5")).toBeNull();
+  });
+
   it("maps a provider-only subscription rule to that provider's local credentials", async () => {
     const f = await fixture();
     const rule = await budgetService(db).upsertPolicy(f.companyId, { scopeType: "company", scopeId: f.companyId, metric: "subscription_percent",

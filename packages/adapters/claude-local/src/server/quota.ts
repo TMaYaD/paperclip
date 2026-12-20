@@ -15,10 +15,22 @@ const CLAUDE_USAGE_SOURCE_CLI = "claude-cli";
 const CLAUDE_QUOTA_WINDOW_KEYS = {
   "Current session": "five_hour",
   "Current week (all models)": "seven_day",
-  "Current week (Sonnet only)": "seven_day_sonnet",
-  "Current week (Opus only)": "seven_day_opus",
+  // A model's own week shares the weekly key; `models` says which runs it meters.
+  "Current week (Sonnet only)": "seven_day",
+  "Current week (Opus only)": "seven_day",
   "Extra usage": "extra_usage",
 } as const;
+
+/** The model family a Claude window meters on its own; absent for account windows. */
+const CLAUDE_QUOTA_WINDOW_FAMILIES: Record<string, string> = {
+  "Current week (Sonnet only)": "sonnet",
+  "Current week (Opus only)": "opus",
+};
+
+function claudeQuotaWindowModels(label: string): QuotaWindow["models"] | undefined {
+  const family = CLAUDE_QUOTA_WINDOW_FAMILIES[label];
+  return family ? { families: [family] } : undefined;
+}
 
 function claudeQuotaWindowKey(label: string): string | null {
   return (CLAUDE_QUOTA_WINDOW_KEYS as Record<string, string>)[label] ?? null;
@@ -334,22 +346,24 @@ export async function fetchClaudeQuota(token: string, signal?: AbortSignal): Pro
   }
   if (body.seven_day_sonnet != null) {
     windows.push({
-      key: "seven_day_sonnet",
+      key: "seven_day",
       label: "Current week (Sonnet only)",
       usedPercent: toPercent(body.seven_day_sonnet.utilization),
       resetsAt: body.seven_day_sonnet.resets_at ?? null,
       valueLabel: null,
       detail: null,
+      models: { families: ["sonnet"] },
     });
   }
   if (body.seven_day_opus != null) {
     windows.push({
-      key: "seven_day_opus",
+      key: "seven_day",
       label: "Current week (Opus only)",
       usedPercent: toPercent(body.seven_day_opus.utilization),
       resetsAt: body.seven_day_opus.resets_at ?? null,
       valueLabel: null,
       detail: null,
+      models: { families: ["opus"] },
     });
   }
   if (body.extra_usage != null) {
@@ -622,6 +636,7 @@ export function parseClaudeCliUsageText(text: string, options: { now?: Date } = 
     const resetsAt = normalizeForLabelSearch(section.label) === "extrausage"
       ? null
       : parseClaudeCliResetsAt(detail, { now: options.now });
+    const models = claudeQuotaWindowModels(section.label);
     return {
       key: claudeQuotaWindowKey(section.label),
       label: section.label,
@@ -629,6 +644,7 @@ export function parseClaudeCliUsageText(text: string, options: { now?: Date } = 
       resetsAt,
       valueLabel: null,
       detail,
+      ...(models ? { models } : {}),
     };
   });
 

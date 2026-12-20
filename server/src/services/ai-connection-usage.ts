@@ -138,8 +138,8 @@ function codexLimits(body: ObjectValue): AiConnectionUsageLimit[] {
     body.additional_rate_limits.forEach((value, index) => {
       const additional = object(value);
       const id = string(additional.metered_feature) ?? `additional_${index}`;
-      const name = string(additional.limit_name) ?? string(additional.metered_feature);
-      // Additional limits meter a model ("Spark"); a feature name simply matches no model.
+      const name = string(additional.limit_name);
+      // A named additional limit meters a model ("Spark"); a name that is not a model matches no run.
       add(id, string(additional.limit_name) ?? id, id, additional.rate_limit, name ? { names: [name] } : undefined);
     });
   }

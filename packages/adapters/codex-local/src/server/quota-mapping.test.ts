@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { applicableQuotaWindows } from "@paperclipai/shared";
 import { fetchCodexQuota, mapCodexRpcQuota } from "./quota.js";
 
 // Allowlisted fields captured from Codex 0.155.1 on 2026-09-21. No auth data.
@@ -20,8 +21,20 @@ describe("Codex quota identities", () => {
     });
     expect(result.windows).toHaveLength(2);
     expect(result.windows[0]).toMatchObject({ key: "seven_day", label: "Weekly limit", usedPercent: 8, resetsAt: resetIso });
-    expect(result.windows[1]).toMatchObject({ key: null, label: "gpt-reserve · Weekly limit" });
+    // A named bucket is a model window: it names its models, so it holds only runs on them, and a reserve pool names none.
+    expect(result.windows[1]).toMatchObject({ key: "seven_day", label: "gpt-reserve · Weekly limit", models: { names: ["gpt-reserve"] } });
+    expect(applicableQuotaWindows(result.windows, "seven_day", { model: { id: "gpt-5.3-codex" } }).map((w) => w.label)).toEqual(["Weekly limit"]);
     expect(result.windows.some((w) => w.key === "five_hour")).toBe(false);
+  });
+
+  it("applies a named model bucket to runs on that model only", () => {
+    const codex = { limitId: "codex", primary: weekly, secondary: null };
+    const { windows } = mapCodexRpcQuota({ rateLimits: codex, rateLimitsByLimitId: {
+      codex, codex_spark: { limitId: "codex_spark", limitName: "GPT-5.3-Codex-Spark", primary: { ...weekly, usedPercent: 97 } },
+    } });
+    const used = (model: string) => applicableQuotaWindows(windows, "seven_day", { model: { id: model } }).map((w) => w.usedPercent);
+    expect(used("gpt-5.3-codex-spark")).toEqual([8, 97]);
+    expect(used("gpt-5.3-codex")).toEqual([8]);
   });
 
   it.each([[session, weekly], [weekly, session]])("identifies windows independently of slot order", (primary, secondary) => {

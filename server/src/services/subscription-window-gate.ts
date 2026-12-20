@@ -8,6 +8,9 @@ import {
   SUBSCRIPTION_BUDGET_PACE_UNIT,
   SUBSCRIPTION_BUDGET_WINDOW_DURATION_MS,
   SUBSCRIPTION_BUDGET_WINDOW_QUOTA_KEYS,
+  applicableQuotaWindows,
+  quotaModelMatches,
+  type QuotaRunModel,
   isSubscriptionBudgetWindowKind,
   type BudgetScopeType,
   type ProviderQuotaResult,
@@ -190,6 +193,8 @@ export type SubscriptionWindowPolicy = {
   /** Release `amount` evenly over the window: only the elapsed share is in force. */
   progressive: boolean;
   pacePercent?: number | null;
+  /** "" or absent: every model. Otherwise the rule applies only to runs on matching models. */
+  modelFilter?: string | null;
 };
 
 export type SubscriptionWindowWait = {
@@ -241,12 +246,23 @@ function parseResetsAt(value: string | null | undefined, now: Date): Date | null
   return parsed.getTime() > now.getTime() ? parsed : null;
 }
 
+/** The account-wide window of this length; model windows are selected with applicableQuotaWindows. */
 export function findQuotaWindow(
   windows: QuotaWindow[],
   windowKind: SubscriptionBudgetWindowKind,
 ): QuotaWindow | null {
   const key = SUBSCRIPTION_BUDGET_WINDOW_QUOTA_KEYS[windowKind];
-  return windows.find((window) => window.key === key) ?? null;
+  return windows.find((window) => window.key === key && !window.models) ?? null;
+}
+
+/** The most used of several windows; a window without utilization counts as tightest (unknown). */
+function tightestWindow(windows: QuotaWindow[]): QuotaWindow | null {
+  let chosen: QuotaWindow | null = null;
+  for (const window of windows) {
+    if (window.usedPercent == null) return window;
+    if (!chosen || window.usedPercent > (chosen.usedPercent ?? -1)) chosen = window;
+  }
+  return chosen;
 }
 
 export type SubscriptionWindowRelease = {
@@ -348,9 +364,13 @@ function formatPercent(value: number) {
 export function observeSubscriptionWindow(
   result: ProviderQuotaResult | null | undefined,
   windowKind: SubscriptionBudgetWindowKind,
+  /** A model rule's filter: observe the tightest of the account window and that model's windows. */
+  modelFilter?: string | null,
 ): SubscriptionWindowObservation | null {
   if (!result || !result.ok) return null;
-  const window = findQuotaWindow(result.windows, windowKind);
+  const window = modelFilter?.trim()
+    ? tightestWindow(applicableQuotaWindows(result.windows, SUBSCRIPTION_BUDGET_WINDOW_QUOTA_KEYS[windowKind], { modelFilter }))
+    : findQuotaWindow(result.windows, windowKind);
   if (!window) return null;
   return {
     usedPercent: window.usedPercent,
@@ -386,6 +406,8 @@ export function decideSubscriptionWindowWait(input: {
   /** The provider's row from the quota snapshot, or null when it has none. */
   result: ProviderQuotaResult | null | undefined;
   provider: string;
+  /** The run's model. Model windows and model rules apply only when it matches. */
+  model?: QuotaRunModel | null;
   now?: Date;
   defaultWaitMs?: number;
   unknownWaitMs?: number;
@@ -402,108 +424,117 @@ export function decideSubscriptionWindowWait(input: {
 
   for (const policy of input.policies) {
     if (policy.amount <= 0 || (policy.provider && policy.provider !== input.provider)) continue;
-    const windowLabel = SUBSCRIPTION_WINDOW_LABELS[policy.windowKind] ?? "subscription";
-    const base = {
-      policyId: policy.id,
-      scopeType: policy.scopeType,
-      scopeId: policy.scopeId,
-      windowKind: policy.windowKind,
-      quotaKey: SUBSCRIPTION_BUDGET_WINDOW_QUOTA_KEYS[policy.windowKind],
-      provider: input.provider,
-      limitPercent: policy.amount,
-      progressive: policy.progressive,
-      pacePercent: policy.pacePercent,
-    };
-    const window = windows ? findQuotaWindow(windows, policy.windowKind) : null;
-    const usedPercent = window?.usedPercent ?? null;
-    const evaluation =
-      usedPercent == null
-        ? null
-        : evaluateSubscriptionRelease({
-            usedPercent,
-            limitPercent: policy.amount,
-            windowKind: policy.windowKind,
-            progressive: policy.progressive,
-            pacePercent: policy.pacePercent,
-            resetsAt: window?.resetsAt,
-            now,
-          });
-    // A stale read that the release would let through must still prove
-    // headroom against the share in force now (see judgeStaleRead).
-    const staleVerdict =
-      stale && usedPercent != null && evaluation != null && !evaluation.held
-        ? judgeStaleRead({
-            usedPercent,
-            limitPercent: evaluation.release.releasedPercent,
-            observedAt: result?.observedAt,
-            now,
-            maxAgeMs: input.staleReadMaxAgeMs,
-            driftPercentPerMinute: input.usageDriftPercentPerMinute,
-          })
-        : null;
-    let candidate: SubscriptionWindowWait;
-    if (usedPercent == null || evaluation == null || (staleVerdict && !staleVerdict.clears)) {
-      const staleCause = () => {
-        const failed = `the latest provider read ${result?.rateLimited ? "was throttled" : "failed"}${result?.error ? ` (${result.error})` : ""}`;
-        const last = `the last good read of ${usedPercent}%${result?.observedAt ? ` at ${result.observedAt}` : ""}`;
-        if (!staleVerdict || staleVerdict.clears) return `${failed}, and ${last} cannot clear the limit`;
-        if (staleVerdict.why === "disabled") {
-          return `${failed}, and ${last} cannot clear the limit (stale reads are not accepted unless ` +
-            "PAPERCLIP_SUBSCRIPTION_WINDOW_STALE_READ_MAX_AGE_MS is set)";
-        }
-        if (staleVerdict.why === "no_read_time") return `${failed}, and ${last} has no read time`;
-        const ageMin = Math.round((staleVerdict.ageMs ?? 0) / 6_000) / 10;
-        if (staleVerdict.why === "too_old") return `${failed}, and ${last} is ${ageMin} min old, older than the gate accepts`;
-        return `${failed}, and ${last} is ${ageMin} min old, which with usage drift may already be at the limit`;
+    const modelFilter = policy.modelFilter?.trim() || null;
+    // A model rule holds only runs on its models; a run of unknown model is not held by it.
+    if (modelFilter && !(input.model && quotaModelMatches({ names: [modelFilter] }, input.model))) continue;
+    const quotaKey = SUBSCRIPTION_BUDGET_WINDOW_QUOTA_KEYS[policy.windowKind];
+    const applicable = windows ? applicableQuotaWindows(windows, quotaKey, { model: input.model, modelFilter }) : [];
+    // The provider meters this length only per model, and none covers the run's model: nothing applies.
+    if (windows && applicable.length === 0 && windows.some((window) => window.key === quotaKey)) continue;
+    // Every applicable window is checked; the one that holds the run longest decides (the tightest).
+    for (const window of applicable.length > 0 ? applicable : [null]) {
+      const windowLabel = `${SUBSCRIPTION_WINDOW_LABELS[policy.windowKind] ?? "subscription"}${window?.models ? ` (${window.label})` : ""}`;
+      const base = {
+        policyId: policy.id,
+        scopeType: policy.scopeType,
+        scopeId: policy.scopeId,
+        windowKind: policy.windowKind,
+        quotaKey: SUBSCRIPTION_BUDGET_WINDOW_QUOTA_KEYS[policy.windowKind],
+        provider: input.provider,
+        limitPercent: policy.amount,
+        progressive: policy.progressive,
+        pacePercent: policy.pacePercent,
       };
-      const cause =
-        windows == null
-          ? `provider usage could not be read${result?.error ? ` (${result.error})` : ""}`
-          : !window
-            ? "the provider did not report this window"
-            : usedPercent == null
-              ? "the provider reported this window without utilization"
-              : staleCause();
-      candidate = {
-        ...base,
-        usedPercent: null,
-        releasedPercent: null,
-        releaseAt: null,
-        usageUnknown: true,
-        resetsAt: null,
-        resumeAt: new Date(now.getTime() + unknownWaitMs),
-        reason:
-          `${input.provider} ${windowLabel} subscription window usage is unknown (${cause}); ` +
-          `new runs wait while the ${policy.amount}% limit for the ${policy.scopeType} scope cannot be checked`,
-      };
-    } else {
-      if (!evaluation.held) continue;
-      const resetsAt = parseResetsAt(window!.resetsAt, now);
-      const releaseAt = evaluation.releaseAt;
-      const releasedPercent = evaluation.release.releasedPercent;
-      candidate = {
-        ...base,
-        usedPercent,
-        releasedPercent,
-        releaseAt: releaseAt ? releaseAt.toISOString() : null,
-        usageUnknown: false,
-        resetsAt: resetsAt ? resetsAt.toISOString() : null,
-        resumeAt: releaseAt
-          ? new Date(releaseAt.getTime() + SUBSCRIPTION_WINDOW_RESET_MARGIN_MS)
-          : resetsAt
-            ? new Date(resetsAt.getTime() + SUBSCRIPTION_WINDOW_RESET_MARGIN_MS)
-            : new Date(now.getTime() + defaultWaitMs),
-        reason: releaseAt
-          ? `${input.provider} ${windowLabel} subscription window is at ${usedPercent}%, ahead of the ` +
-            `${formatPercent(releasedPercent)}% released so far of the ${policy.pacePercent != null ? `${formatPercent(policy.pacePercent)}% per ${SUBSCRIPTION_BUDGET_PACE_UNIT[policy.windowKind].unit} pace` : `progressive ${policy.amount}% limit`} ` +
-            `for ${policy.scopeType} scope; enough is released at ${releaseAt.toISOString()}`
-          : `${input.provider} ${windowLabel} subscription window is at ${usedPercent}% ` +
-            `(${policy.progressive ? "progressive " : ""}limit ${policy.amount}% for ${policy.scopeType} scope); ` +
-            (resetsAt ? `window resets at ${resetsAt.toISOString()}` : "no reset time reported"),
-      };
-    }
-    if (!chosen || candidate.resumeAt.getTime() > chosen.resumeAt.getTime()) {
-      chosen = candidate;
+      const usedPercent = window?.usedPercent ?? null;
+      const evaluation =
+        usedPercent == null
+          ? null
+          : evaluateSubscriptionRelease({
+              usedPercent,
+              limitPercent: policy.amount,
+              windowKind: policy.windowKind,
+              progressive: policy.progressive,
+              pacePercent: policy.pacePercent,
+              resetsAt: window?.resetsAt,
+              now,
+            });
+      // A stale read that the release would let through must still prove
+      // headroom against the share in force now (see judgeStaleRead).
+      const staleVerdict =
+        stale && usedPercent != null && evaluation != null && !evaluation.held
+          ? judgeStaleRead({
+              usedPercent,
+              limitPercent: evaluation.release.releasedPercent,
+              observedAt: result?.observedAt,
+              now,
+              maxAgeMs: input.staleReadMaxAgeMs,
+              driftPercentPerMinute: input.usageDriftPercentPerMinute,
+            })
+          : null;
+      let candidate: SubscriptionWindowWait;
+      if (usedPercent == null || evaluation == null || (staleVerdict && !staleVerdict.clears)) {
+        const staleCause = () => {
+          const failed = `the latest provider read ${result?.rateLimited ? "was throttled" : "failed"}${result?.error ? ` (${result.error})` : ""}`;
+          const last = `the last good read of ${usedPercent}%${result?.observedAt ? ` at ${result.observedAt}` : ""}`;
+          if (!staleVerdict || staleVerdict.clears) return `${failed}, and ${last} cannot clear the limit`;
+          if (staleVerdict.why === "disabled") {
+            return `${failed}, and ${last} cannot clear the limit (stale reads are not accepted unless ` +
+              "PAPERCLIP_SUBSCRIPTION_WINDOW_STALE_READ_MAX_AGE_MS is set)";
+          }
+          if (staleVerdict.why === "no_read_time") return `${failed}, and ${last} has no read time`;
+          const ageMin = Math.round((staleVerdict.ageMs ?? 0) / 6_000) / 10;
+          if (staleVerdict.why === "too_old") return `${failed}, and ${last} is ${ageMin} min old, older than the gate accepts`;
+          return `${failed}, and ${last} is ${ageMin} min old, which with usage drift may already be at the limit`;
+        };
+        const cause =
+          windows == null
+            ? `provider usage could not be read${result?.error ? ` (${result.error})` : ""}`
+            : !window
+              ? "the provider did not report this window"
+              : usedPercent == null
+                ? "the provider reported this window without utilization"
+                : staleCause();
+        candidate = {
+          ...base,
+          usedPercent: null,
+          releasedPercent: null,
+          releaseAt: null,
+          usageUnknown: true,
+          resetsAt: null,
+          resumeAt: new Date(now.getTime() + unknownWaitMs),
+          reason:
+            `${input.provider} ${windowLabel} subscription window usage is unknown (${cause}); ` +
+            `new runs wait while the ${policy.amount}% limit for the ${policy.scopeType} scope cannot be checked`,
+        };
+      } else {
+        if (!evaluation.held) continue;
+        const resetsAt = parseResetsAt(window!.resetsAt, now);
+        const releaseAt = evaluation.releaseAt;
+        const releasedPercent = evaluation.release.releasedPercent;
+        candidate = {
+          ...base,
+          usedPercent,
+          releasedPercent,
+          releaseAt: releaseAt ? releaseAt.toISOString() : null,
+          usageUnknown: false,
+          resetsAt: resetsAt ? resetsAt.toISOString() : null,
+          resumeAt: releaseAt
+            ? new Date(releaseAt.getTime() + SUBSCRIPTION_WINDOW_RESET_MARGIN_MS)
+            : resetsAt
+              ? new Date(resetsAt.getTime() + SUBSCRIPTION_WINDOW_RESET_MARGIN_MS)
+              : new Date(now.getTime() + defaultWaitMs),
+          reason: releaseAt
+            ? `${input.provider} ${windowLabel} subscription window is at ${usedPercent}%, ahead of the ` +
+              `${formatPercent(releasedPercent)}% released so far of the ${policy.pacePercent != null ? `${formatPercent(policy.pacePercent)}% per ${SUBSCRIPTION_BUDGET_PACE_UNIT[policy.windowKind].unit} pace` : `progressive ${policy.amount}% limit`} ` +
+              `for ${policy.scopeType} scope; enough is released at ${releaseAt.toISOString()}`
+            : `${input.provider} ${windowLabel} subscription window is at ${usedPercent}% ` +
+              `(${policy.progressive ? "progressive " : ""}limit ${policy.amount}% for ${policy.scopeType} scope); ` +
+              (resetsAt ? `window resets at ${resetsAt.toISOString()}` : "no reset time reported"),
+        };
+      }
+      if (!chosen || candidate.resumeAt.getTime() > chosen.resumeAt.getTime()) {
+        chosen = candidate;
+      }
     }
   }
 
@@ -561,6 +592,8 @@ export type SubscriptionWindowGateInput = {
   responsibleUserId?: string | null;
   /** Already resolved by the caller; skips resolution when present. */
   connection?: RunConnection | null;
+  /** The model the run will use; selects model windows and model rules. */
+  model?: QuotaRunModel | null;
   now?: Date;
 };
 
@@ -623,6 +656,7 @@ export function subscriptionWindowGateService(
         amount: budgetPolicies.amount,
         progressive: budgetPolicies.progressive,
         pacePercent: budgetPolicies.pacePercent,
+        modelFilter: budgetPolicies.modelFilter,
       })
       .from(budgetPolicies)
       .where(
@@ -651,6 +685,7 @@ export function subscriptionWindowGateService(
             amount: row.amount,
             progressive: row.progressive,
             pacePercent: row.pacePercent,
+            modelFilter: row.modelFilter || null,
           }]
         : [],
     );
@@ -674,7 +709,7 @@ export function subscriptionWindowGateService(
       if (policies.length === 0) return null;
       const now = input.now ?? new Date();
       const result = await readConnectionUsage(input.companyId, connection.key, connection.grantId);
-      return decideSubscriptionWindowWait({ policies, result, provider: connection.provider, now });
+      return decideSubscriptionWindowWait({ policies, result, provider: connection.provider, model: input.model, now });
     },
   };
 }

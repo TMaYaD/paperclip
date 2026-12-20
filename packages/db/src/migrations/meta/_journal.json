@@ -3620,6 +3620,13 @@
       "when": 1796171928647,
       "tag": "0518_budget_connection_filter",
       "breakpoints": true
+    },
+    {
+      "idx": 519,
+      "version": "7",
+      "when": 1797805494666,
+      "tag": "0519_budget_model_filter",
+      "breakpoints": true
     }
   ]
 }

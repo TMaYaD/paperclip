@@ -96,10 +96,10 @@ models. The provider failure text names the limit ("Opus limit"). This needs a
 
 ## Phases
 
-1. Contract, matcher and gate, with Claude and Codex mapping. Tests use the
-   recorded usage payloads.
-1b. Per-model budget rules: policy column and migration, shared validators,
-   routes, and the budget rule form (D3).
+1. Done: contract, matcher and gate, with Claude and Codex mapping (connection
+   probes and the local adapters). Tests use the recorded usage payloads.
+1b. Done: per-model budget rules (`model_filter` column, migration 0519,
+   validators, service, gate, and the Models field in the rule editor) (D3).
 2. Google Antigravity reader (`agy usage --json`, on the pinned 1.6.1 from the
    CLI bump), using the model-aware contract from day one.
 3. Costs and usage panel labels.
