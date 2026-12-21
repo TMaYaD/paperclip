@@ -742,11 +742,15 @@ describe.skipIf(!support.supported && !process.env.PAPERCLIP_TEST_DATABASE_URL)(
     const insertFailure = new Error("Failed query: insert into \"workspace_operations\" ...",
       { cause: Object.assign(new Error("deadlock detected"), { code: "40P01" }) });
     await f.completion.failRun(f.failure(insertFailure));
-    expect(await read(f.run.id)).toMatchObject({ status: "cancelled", errorCode: "issue_reassigned",
+    const settled = await read(f.run.id);
+    expect(settled).toMatchObject({ status: "cancelled", errorCode: "issue_reassigned",
       error: "Cancelled before issue reassignment", resultJson: {
         stopCleanupFailure: { phase: "execution", databaseErrorCode: "40P01",
-          message: expect.stringContaining("Failed query: insert into \"workspace_operations\"") },
+          // The statement text never reaches the board; the cause code stays.
+          message: "Database query failed (40P01)" },
         cancellation: { source: "control_plane", expected: true } } });
+    const resultJson = settled.resultJson as unknown as { stopCleanupFailure?: { message?: string } };
+    expect(resultJson.stopCleanupFailure?.message).not.toContain("workspace_operations");
   });
 
   it("still fails a run without a requested Stop when its cleanup fails", async () => {
