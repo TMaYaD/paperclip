@@ -180,6 +180,26 @@ per TTL for each connection. Budget pages never trigger it. The on-demand
 connection usage check (`GET .../ai-connections/:connectionId/usage`) always
 asks the provider.
 
+### Google Antigravity
+
+A Google sign-in connection's quota comes from the pinned Antigravity CLI's
+`usage` command (`agy usage --output-format json`, CLI 1.5.22 or later); Google
+has no public usage endpoint. Paperclip runs it in the connection's private
+credential home, as for model discovery: the token is staged at
+`$HOME/.gemini/antigravity-cli` (the CLI ignores `--gemini-dir` and
+`GEMINI_HOME` for this command), a refreshed token is saved back, and no session
+or prompt is sent. Each read starts the CLI, so the Costs quota cards reuse any
+read of the account from the last `PAPERCLIP_QUOTA_SNAPSHOT_TTL_MS`.
+
+Google reports quota per model group (for example "Gemini Models", with "Models
+within this group: Gemini Helium, Gemini Hydrogen"). Each group has a `5h` and a
+`weekly` bucket with `remaining_fraction` and `reset_time`; usage is
+`(1 - remaining_fraction) * 100`. A group that lists its models becomes model
+windows with those names, so it holds only runs on matching models ("Gemini
+Hydrogen" matches `gemini-4-hydrogen-high`). A model that no group lists is not
+held by these windows. A single group that lists no models is the whole account.
+A connection that is signed out reports `authentication_required`.
+
 ## Schema and migrations
 
 The fork's budget migrations are `0514_budget_progressive`,
