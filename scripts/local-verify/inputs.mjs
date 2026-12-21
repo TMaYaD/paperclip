@@ -23,7 +23,11 @@ export function localEnvironment(env = process.env) {
 
 export function comparison(root, requestedBase) {
   let base;
-  for (const ref of requestedBase ? [requestedBase] : ["origin/master", "master"]) {
+  // Prefer the repository's own default branch. `origin/HEAD` names it, and
+  // the explicit names cover a checkout without that symbolic ref. A fork whose
+  // default branch is `main` must not compare against another branch's
+  // `master`, because that diff names every file the fork has ever changed.
+  for (const ref of requestedBase ? [requestedBase] : ["origin/HEAD", "origin/main", "main", "origin/master", "master"]) {
     try {
       const commit = git(root, "rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`).trim();
       base = git(root, "merge-base", "HEAD", commit).trim();

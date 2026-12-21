@@ -633,6 +633,28 @@ pnpm paperclipai dashboard get
 
 See full command reference in `doc/CLI.md`.
 
+## Pull Request CI In This Fork
+
+Three workflows matter when you open a pull request against this repository.
+
+- **PR** runs the trusted pipeline from `main`: the policy job, the Runner
+  support suite, the general server and workspace suites, the Paperclip Runner
+  suites, the end-to-end shards and the `verify` aggregate. `ci / verify` is the
+  roll-up, and `ci / e2e` and `ci / policy` feed it.
+- **commitperclip PR Review** runs the repository's own pull request quality
+  gates and posts one comment with the result. It reads the base branch's code,
+  never the pull request's, and it skips itself when the pull request changes
+  the review workflow. The quality gates cover the pull request template, the
+  linked issue, the duplicate search, the test coverage and the lockfile.
+- **Refresh Lockfile** renews the dependency lock and the reporting-lock proof
+  on the default branch. It opens a pull request instead of merging on its own
+  when this repository has no lockfile bot app, so a maintainer merges it.
+
+`pnpm verify` selects the same affected checks locally. It compares the working
+tree against the merge base with this repository's default branch, so a change
+that only touches documentation runs nothing. Pass `--base <ref>` to compare
+against another branch.
+
 ## More documentation
 
 Background on how each area works. These can be out of date; the code and its
