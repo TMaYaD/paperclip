@@ -81,7 +81,8 @@ export async function fetchCompanyQuotaWindows(db: Db, companyId: string, userId
             return { ...base, ok: true, windows: recent.windows, capturedAt: recent.observedAt!, observedAt: recent.observedAt };
           }
           const { usageToQuotaResult } = await import("./connection-usage-windows.js");
-          const usage = await service.budgetUsage(companyId, row.connection.id, row.grant.id);
+          // Read as the viewer, who can see this account; a failed read is this account's error, not the page's.
+          const usage = await service.probeUsage(companyId, userId, row.connection.id, row.grant.id).catch(() => null);
           const quota = usage ? usageToQuotaResult(usage) : null;
           if (!quota?.ok) {
             logger.warn({ companyId, accountKey, provider: base.provider, errorCode: usage?.errorCode ?? null }, "Connected account quota unavailable");

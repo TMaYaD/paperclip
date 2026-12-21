@@ -242,7 +242,7 @@ export function aiConnectionService(db: Db) {
   /** On-demand account observation for either runner; never probes ambient CLI auth. */
   async function probeUsage(companyId: string, userId: string, connectionId: string, grantId?: string): Promise<AiConnectionUsage> {
     const { row, metadata } = await readableAccount(companyId, userId, connectionId, grantId);
-    return usageForRow(row, metadata);
+    return usageForRow(row, metadata, userId);
   }
   /**
    * Usage of one connection for budget enforcement, read as the system: the
@@ -272,7 +272,8 @@ export function aiConnectionService(db: Db) {
     const result = info ? normalizeClaudeQuotaObservation({ info, observedAt: new Date().toISOString() }) : null;
     return { connectionId: row.connection.id, grantId: row.grant.id, result };
   }
-  async function usageForRow(row: Awaited<ReturnType<typeof rows>>[number], parsed?: AiConnectionMetadata): Promise<AiConnectionUsage> {
+  /** `viewerUserId`: the person asking; absent for system reads (the dispatch gate, budget summaries). */
+  async function usageForRow(row: Awaited<ReturnType<typeof rows>>[number], parsed?: AiConnectionMetadata, viewerUserId?: string | null): Promise<AiConnectionUsage> {
     let metadata = parsed;
     if (!metadata) {
       const result = aiConnectionMetadataSchema.safeParse(row.connection.config.ai);
@@ -289,7 +290,8 @@ export function aiConnectionService(db: Db) {
       // Read through the connection's own private Google home; the managed runtime saves any refreshed token.
       const { antigravityConnectionUsage } = await import("./antigravity-connection-usage.js");
       return { ...identity, ...await antigravityConnectionUsage(db, { companyId: row.connection.companyId,
-        connectionId: row.connection.id, grantId: row.grant.id, grantKind: row.grant.kind, subjectUserId: row.grant.subjectUserId }) };
+        connectionId: row.connection.id, grantId: row.grant.id, grantKind: row.grant.kind, subjectUserId: row.grant.subjectUserId,
+        createdByUserId: row.grant.createdByUserId, viewerUserId: viewerUserId ?? null }) };
     }
     if (!supportsAiConnectionUsage(metadata.provider, metadata.method, metadata.routing)) {
       return { ...identity, ...await probeAiConnectionUsage(metadata, "") };
