@@ -30,8 +30,17 @@ export interface RunnerToolDefinition {
   name: string;
   description?: string;
   inputSchema: Record<string, unknown>;
-  _meta?: { "anthropic/alwaysLoad": true };
+  _meta?: Partial<Record<PreloadedToolMetaKey, true>>;
 }
+
+/** Each client's per-tool flag that keeps a tool's schema in the prompt
+ * instead of behind on-demand tool discovery. */
+const PRELOADED_TOOL_META_KEYS = {
+  claude: "anthropic/alwaysLoad",
+  antigravity: "antigravity/alwaysLoad",
+} as const;
+type PreloadedToolMetaKey = (typeof PRELOADED_TOOL_META_KEYS)[keyof typeof PRELOADED_TOOL_META_KEYS];
+const PRELOADED_TASK_TOOL_NAMES: ReadonlySet<string> = new Set(["set_task_title", PRP_COMPLETION_TOOL_NAME, PRP_BLOCK_TOOL_NAME]);
 
 export interface RunnerToolCall {
   tool: string;
@@ -46,8 +55,11 @@ export interface RunnerToolCall {
 
 export interface RunnerToolBridgeOptions {
   tools?: readonly Readonly<Record<string, unknown>>[];
-  /** Claude-only: avoid tool search for task naming and terminal disposition. */
-  preloadClaudeTaskTools?: boolean;
+  /** Keep task naming and terminal disposition out of the client's on-demand
+   * tool discovery. Claude uses tool search; the Antigravity CLI loads ACP
+   * client MCP tools lazily (and older builds dropped overflow tools), so a
+   * run could end without the model ever seeing paperclip_finish. */
+  preloadTaskTools?: keyof typeof PRELOADED_TOOL_META_KEYS;
   preserveToolNames?: boolean;
   providerToolUseIdMetaKey?: string;
   /** Runner-owned operations that are callable but never model-visible. */
@@ -163,11 +175,10 @@ export async function startRunnerToolBridge(
   }
   const validators = compileValidators(tools, [...structuredClone(RESERVED_TOOLS), ...privateTools]);
   const visibleTools = [...tools.filter((tool) => validators.has(tool.name)), ...structuredClone(RESERVED_TOOLS)];
-  if (options.preloadClaudeTaskTools) {
+  if (options.preloadTaskTools) {
+    const metaKey = PRELOADED_TOOL_META_KEYS[options.preloadTaskTools];
     for (const tool of visibleTools) {
-      if (tool.name === "set_task_title" || tool.name === PRP_COMPLETION_TOOL_NAME || tool.name === PRP_BLOCK_TOOL_NAME) {
-        tool._meta = { "anthropic/alwaysLoad": true };
-      }
+      if (PRELOADED_TASK_TOOL_NAMES.has(tool.name)) tool._meta = { [metaKey]: true };
     }
   }
   const admittedTools = [...visibleTools, ...privateTools];

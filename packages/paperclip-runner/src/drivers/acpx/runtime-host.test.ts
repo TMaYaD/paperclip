@@ -1088,15 +1088,26 @@ describe("ACPX runtime host", () => {
     expect(fixture.commandClose).toHaveBeenCalledOnce();
   });
 
-  it.each(["claude", "codex", "copilot"] as const)("preloads essential task tools only for Claude through the host (%s)", async agent => {
+  it.each(["claude", "antigravity", "codex", "copilot"] as const)("preloads essential task tools only for Claude and Antigravity through the host (%s)", async agent => {
     const fixture = await hostFixture();
-    const model = agent === "claude" ? "claude-opus-5-5" : "gpt-5.6-sol";
+    const model = agent === "claude" ? "claude-opus-5-5" : agent === "antigravity" ? "gemini-3.8-flash-low" : "gpt-5.6-sol";
     let bridge: Extract<AcpxRuntimePortOpenOptions["mcpServers"][number], { url: string }> | undefined;
+    let credentialSource: string | undefined;
+    if (agent === "antigravity") {
+      credentialSource = join(fixture.root, "host-auth.json");
+      await writeFile(credentialSource, JSON.stringify({
+        client_id: "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com",
+        client_secret: "fixture-client", refresh_token: "fixture-refresh", token_uri: "https://oauth2.googleapis.com/token",
+        scopes: ["https://www.googleapis.com/auth/cloud-platform", "https://www.googleapis.com/auth/userinfo.email", "https://www.googleapis.com/auth/aicode"],
+      }), { mode: 0o600 });
+    }
     const environment = agent === "claude" ? { ANTHROPIC_API_KEY: "fixture-not-a-real-credential" }
       : agent === "copilot" ? { COPILOT_GITHUB_TOKEN: "fixture-not-a-real-credential" }
-        : { PAPERCLIP_ACPX_CODEX_AUTH_JSON_SECRET: "{}" };
+        : agent === "antigravity" ? { PAPERCLIP_ACPX_AUTH_JSON_FILE: credentialSource! }
+          : { PAPERCLIP_ACPX_CODEX_AUTH_JSON_SECRET: "{}" };
     const host = await AcpxRuntimeHost.open({
       ...fixture.options, agent, model, permissionMode: "deny-all", environment,
+      ...(credentialSource ? { managedCredentialSourcePath: credentialSource } : {}),
       semanticTools: { tools: [{ name: "set_task_title", inputSchema: { type: "object", properties: {} } }], handler: async () => ({}) },
     }, fixture.dependencies({ openRuntime: async options => {
       bridge = options.mcpServers.find((server): server is NonNullable<typeof bridge> => "url" in server && server.runnerOwned);
@@ -1108,8 +1119,11 @@ describe("ACPX runtime host", () => {
         body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
       });
       const listed = await response.json() as { result: { tools: Array<{ name: string; _meta?: Record<string, unknown> }> } };
-      expect(listed.result.tools.filter(tool => tool._meta?.["anthropic/alwaysLoad"] === true).map(({ name }) => name))
-        .toEqual(agent === "claude" ? ["set_task_title", "paperclip_finish", "paperclip_block"] : []);
+      const metaKey = agent === "claude" ? "anthropic/alwaysLoad" : agent === "antigravity" ? "antigravity/alwaysLoad" : null;
+      const preloaded = listed.result.tools.filter(tool => tool._meta !== undefined);
+      expect(preloaded.map(({ name }) => name))
+        .toEqual(metaKey ? ["set_task_title", "paperclip_finish", "paperclip_block"] : []);
+      for (const tool of preloaded) expect(tool._meta).toEqual({ [metaKey!]: true });
     } finally { await host.close({ reason: "tool preload verified" }); }
   });
 

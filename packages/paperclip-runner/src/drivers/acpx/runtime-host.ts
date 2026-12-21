@@ -251,7 +251,7 @@ export type AcpxMcpServerBinding = {
   name: string; command: string; args: string[]; env: Record<string, string>; runnerOwned: false;
 };
 
-export type AcpxSemanticToolSession = Omit<RunnerToolBridgeOptions, "secret" | "preloadClaudeTaskTools">;
+export type AcpxSemanticToolSession = Omit<RunnerToolBridgeOptions, "secret" | "preloadTaskTools">;
 
 export interface AcpxRetainedCleanupFailure {
   resource:
@@ -742,7 +742,7 @@ export class AcpxRuntimeHost {
               ...options.semanticTools!,
               ...(swarmRoute && options.semanticTools!.tools ? { tools: antigravitySwarmTools(options.semanticTools!.tools) } : {}),
               preserveToolNames: options.assignedMcpTransport === "prp",
-              preloadClaudeTaskTools: options.agent === "claude",
+              ...(options.agent === "claude" || options.agent === "antigravity" ? { preloadTaskTools: options.agent } : {}),
               // The Antigravity CLI checks tool schemas with RE2 and refuses its whole toolbox otherwise.
               ...(options.agent === "antigravity" ? { schemaPatternDialect: "re2" as const } : {}),
             }),

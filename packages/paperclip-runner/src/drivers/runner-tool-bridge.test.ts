@@ -42,9 +42,13 @@ async function rpc(
 }
 
 describe("runner semantic MCP bridge", () => {
-  it.each([false, true])("preloads only essential public Claude task tools when opted in (%s)", async preloadClaudeTaskTools => {
+  it.each([
+    [undefined, undefined],
+    ["claude", "anthropic/alwaysLoad"],
+    ["antigravity", "antigravity/alwaysLoad"],
+  ] as const)("preloads only essential public task tools when opted in (%s)", async (preloadTaskTools, metaKey) => {
     const bridge = await startRunnerToolBridge({
-      preloadClaudeTaskTools,
+      ...(preloadTaskTools ? { preloadTaskTools } : {}),
       tools: [tool("paperclip__set_task_title"), {
         ...tool("documents.read"), _meta: { "anthropic/alwaysLoad": true },
       }],
@@ -58,8 +62,10 @@ describe("runner semantic MCP bridge", () => {
     expect(listed.result.tools.map(({ name }) => name)).toEqual([
       "set_task_title", "documents.read", "paperclip_finish", "paperclip_block",
     ]);
-    expect(listed.result.tools.filter(tool => tool._meta?.["anthropic/alwaysLoad"] === true).map(({ name }) => name))
-      .toEqual(preloadClaudeTaskTools ? ["set_task_title", "paperclip_finish", "paperclip_block"] : []);
+    const preloaded = listed.result.tools.filter(tool => tool._meta !== undefined);
+    expect(preloaded.map(({ name }) => name))
+      .toEqual(metaKey ? ["set_task_title", "paperclip_finish", "paperclip_block"] : []);
+    for (const tool of preloaded) expect(tool._meta).toEqual({ [metaKey!]: true });
     expect(listed.result.tools.find(tool => tool.name === "documents.read")?._meta).toBeUndefined();
   });
 
