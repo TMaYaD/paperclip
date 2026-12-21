@@ -1,6 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { applicableQuotaWindows } from "@paperclipai/shared";
-import { antigravityUsageLimits } from "./antigravity-connection-usage.js";
+import { forbidden } from "../errors.js";
+
+const runtime = vi.hoisted(() => ({ prepare: vi.fn() }));
+vi.mock("./ai-connection-runtime.js", () => ({ prepareManagedAiRuntime: runtime.prepare }));
+import { antigravityConnectionUsage, antigravityUsageLimits } from "./antigravity-connection-usage.js";
 import { usageToQuotaResult } from "./connection-usage-windows.js";
 
 // The groups `agy usage --json` reported for a signed-in account (2026-12-20), as the runner parses them.
@@ -41,5 +45,26 @@ describe("Antigravity usage limits", () => {
     const [limit] = antigravityUsageLimits({ groups: [{ name: "G", models: ["Gemini Hydrogen"], buckets: [
       { id: "m", name: "Monthly Credits", window: "monthly-credits", remainingFraction: null, resetTime: null }] }] });
     expect(limit).toMatchObject({ label: "G · Monthly Credits", windowDurationSeconds: null, usedPercent: null, limitReached: null });
+  });
+});
+
+describe("antigravityConnectionUsage account selection", () => {
+  afterEach(() => runtime.prepare.mockReset());
+  const grant = { companyId: "co", connectionId: "11111111-1111-4111-8111-111111111111", grantId: "22222222-2222-4222-8222-222222222222" };
+
+  it("reads as the viewer when there is one, else as a user who can use the grant", async () => {
+    runtime.prepare.mockRejectedValue(forbidden("stop after selection"));
+    await antigravityConnectionUsage({} as never, { ...grant, grantKind: "organization", subjectUserId: null, createdByUserId: "creator", viewerUserId: "viewer" });
+    expect(runtime.prepare.mock.calls[0]![1]).toMatchObject({ responsibleUserId: "viewer", binding: { mode: "shared" } });
+    await antigravityConnectionUsage({} as never, { ...grant, grantKind: "organization", subjectUserId: null, createdByUserId: "creator" });
+    expect(runtime.prepare.mock.calls[1]![1]).toMatchObject({ responsibleUserId: "creator" });
+    await antigravityConnectionUsage({} as never, { ...grant, grantKind: "user", subjectUserId: "owner", createdByUserId: "creator" });
+    expect(runtime.prepare.mock.calls[2]![1]).toMatchObject({ responsibleUserId: "owner", binding: { mode: "delegated" } });
+  });
+
+  it("reports a refused selection as an unavailable read, never as a thrown error", async () => {
+    runtime.prepare.mockRejectedValue(forbidden("This credential is not shared with the responsible user"));
+    const usage = await antigravityConnectionUsage({} as never, { ...grant, grantKind: "organization", subjectUserId: null, createdByUserId: null });
+    expect(usage).toMatchObject({ status: "unavailable", errorCode: "permission_denied", limits: [] });
   });
 });

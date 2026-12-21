@@ -1,6 +1,7 @@
 import type { Db } from "@paperclipai/db";
 import type { AiConnectionBinding, AiConnectionUsage, AiConnectionUsageLimit } from "@paperclipai/shared";
 import { AntigravityRuntimeUnavailableError, AntigravityUsageCleanupError, AntigravityUsageError, readAntigravityUsage } from "../vendor/paperclip-runner/index.js";
+import { HttpError } from "../errors.js";
 import { logger } from "../middleware/logger.js";
 import { prepareManagedAiRuntime } from "./ai-connection-runtime.js";
 import { RetiredCredentialRecoveryError } from "./quota-credential-recovery.js";
@@ -48,6 +49,13 @@ export function antigravityUsageLimits(usage: AntigravityUsage): AiConnectionUsa
  * `agy usage` command in a private credential home. The exact grant is selected
  * (an organization grant as shared, a personal grant as its owner's delegated
  * use), and the managed runtime saves any refreshed token, as for model discovery.
+ *
+ * Selection applies the grant's human access rule, so the read acts as a user:
+ * the viewer when one asked (the Costs page), otherwise a user the grant itself
+ * names (a personal grant's owner, or the user who shared an organization
+ * grant). Selection still checks that user's membership and access. A refused
+ * or failed selection is reported as this account's unavailable usage; it never
+ * throws, so one account cannot fail a page of other accounts.
  */
 export async function antigravityConnectionUsage(db: Db, input: {
   companyId: string;
@@ -55,21 +63,34 @@ export async function antigravityConnectionUsage(db: Db, input: {
   grantId: string;
   grantKind: string;
   subjectUserId: string | null;
+  createdByUserId?: string | null;
+  /** The user viewing the usage, when one asked for it. */
+  viewerUserId?: string | null;
 }): Promise<Observation> {
   const base = { checkedAt: new Date().toISOString(), source: ANTIGRAVITY_USAGE_SOURCE, planType: null, limits: [], overage: null };
   const organization = input.grantKind === "organization";
-  if (!organization && !input.subjectUserId) {
-    return { ...base, status: "unavailable", errorCode: "connection_unavailable", message: "This personal Google connection has no owner." };
+  const actingUserId = input.viewerUserId ?? (organization ? input.createdByUserId : input.subjectUserId) ?? null;
+  if (!actingUserId) {
+    return { ...base, status: "unavailable", errorCode: "permission_denied", message: "No user with access to this Google account is available to read its usage." };
   }
   const binding: AiConnectionBinding = organization
     ? { mode: "shared", provider: "google", method: "subscription", connectionId: input.connectionId, grantId: input.grantId }
     : { mode: "delegated", provider: "google", method: "subscription", connectionId: input.connectionId, grantId: input.grantId };
-  const runtime = await prepareManagedAiRuntime(db, {
-    companyId: input.companyId, responsibleUserId: organization ? null : input.subjectUserId,
-    agentId: NO_AGENT, adapterType: "paperclip_runner", binding,
-    allowUninstalledPersonal: true, allowUninstalledShared: true,
-    config: { provider: "acpx", acpxAgent: "antigravity" },
-  });
+  let runtime: Awaited<ReturnType<typeof prepareManagedAiRuntime>>;
+  try {
+    runtime = await prepareManagedAiRuntime(db, {
+      companyId: input.companyId, responsibleUserId: actingUserId,
+      agentId: NO_AGENT, adapterType: "paperclip_runner", binding,
+      allowUninstalledPersonal: true, allowUninstalledShared: true,
+      config: { provider: "acpx", acpxAgent: "antigravity" },
+    });
+  } catch (error) {
+    const refused = error instanceof HttpError && error.status === 403;
+    logger.warn({ companyId: input.companyId, connectionId: input.connectionId, refused }, "Antigravity usage account selection failed");
+    return refused
+      ? { ...base, status: "unavailable", errorCode: "permission_denied", message: "This Google account is not shared with a user who can read its usage." }
+      : { ...base, status: "error", errorCode: "provider_unavailable", message: "Could not prepare the Google account to read its usage." };
+  }
   let retained = false;
   try {
     if (runtime.attribution.method !== "subscription") {
