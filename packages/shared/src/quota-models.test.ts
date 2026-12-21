@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applicableQuotaWindows, quotaModelFilterMatchesWindow, quotaModelMatches } from "./quota-models.js";
+import { applicableQuotaWindows, quotaModelFilterMatchesWindow, quotaModelMatches, quotaModelsLabel, quotaModelsNote } from "./quota-models.js";
 import type { QuotaWindow } from "./types/quota.js";
 
 const window = (key: string, usedPercent: number, models?: QuotaWindow["models"]): QuotaWindow =>
@@ -72,5 +72,25 @@ describe("quotaModelFilterMatchesWindow", () => {
     expect(quotaModelFilterMatchesWindow("gemini hydrogen", { names: ["Gemini Helium", "Gemini Hydrogen"] })).toBe(true);
     expect(quotaModelFilterMatchesWindow("opus", { families: ["sonnet"] })).toBe(false);
     expect(quotaModelFilterMatchesWindow("opus", null)).toBe(false);
+  });
+});
+
+describe("quota model labels", () => {
+  it("names the models a window covers: names as given, families in title case, ids as given, without repeats", () => {
+    expect(quotaModelsLabel({ names: ["Gemini Helium", "Gemini Hydrogen"] })).toBe("Gemini Helium, Gemini Hydrogen");
+    expect(quotaModelsLabel({ families: ["opus"] })).toBe("Opus");
+    expect(quotaModelsLabel({ families: ["sonnet"], names: ["Sonnet"] })).toBe("Sonnet");
+    expect(quotaModelsLabel({ families: ["gemini-4-hydrogen"] })).toBe("Gemini 4 Hydrogen");
+    expect(quotaModelsLabel({ ids: ["gpt-5.3-codex-spark"] })).toBe("gpt-5.3-codex-spark");
+    expect(quotaModelsLabel(null)).toBeNull();
+    expect(quotaModelsLabel({})).toBeNull();
+  });
+
+  it("adds a note only when the window's label does not already name its models", () => {
+    expect(quotaModelsNote({ label: "Gemini Models · 5-hour limit", models: { names: ["Gemini Helium", "Gemini Hydrogen"] } }))
+      .toBe("Applies to Gemini Helium, Gemini Hydrogen");
+    expect(quotaModelsNote({ label: "Current week (Opus only)", models: { families: ["opus"] } })).toBeNull();
+    expect(quotaModelsNote({ label: "Spark · Weekly limit", models: { names: ["Spark"] } })).toBeNull();
+    expect(quotaModelsNote({ label: "Weekly limit" })).toBeNull();
   });
 });

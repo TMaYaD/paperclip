@@ -76,3 +76,28 @@ export function applicableQuotaWindows(
     return filter !== null && quotaModelFilterMatchesWindow(filter, window.models);
   });
 }
+
+const titleCase = (value: string) => value.split(/[-_\s]+/).filter(Boolean)
+  .map(word => word.charAt(0).toUpperCase() + word.slice(1)).join(" ");
+
+/** The models a window covers, for display ("Opus", "Gemini Helium, Gemini Hydrogen"); null for an account window. */
+export function quotaModelsLabel(selector: QuotaModelSelector | null | undefined): string | null {
+  if (!selector) return null;
+  const seen = new Set<string>(), labels: string[] = [];
+  for (const label of [...(selector.names ?? []), ...(selector.families ?? []).map(titleCase), ...(selector.ids ?? [])]) {
+    const key = words(label).join(" ");
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    labels.push(label.trim());
+  }
+  return labels.length > 0 ? labels.join(", ") : null;
+}
+
+/** "Applies to …" for a model window whose label does not already name its models; null otherwise. */
+export function quotaModelsNote(window: { label: string; models?: QuotaModelSelector | null }): string | null {
+  const label = quotaModelsLabel(window.models);
+  if (!label) return null;
+  const labelWords = words(window.label);
+  const named = label.split(", ").every(model => contains(labelWords, words(model)));
+  return named ? null : `Applies to ${label}`;
+}

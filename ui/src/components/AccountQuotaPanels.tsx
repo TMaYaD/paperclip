@@ -1,4 +1,5 @@
 import type { ProviderQuotaResult } from "@paperclipai/shared";
+import { quotaModelsNote } from "@paperclipai/shared";
 import { formatDateTime } from "../lib/utils";
 import { QuotaBar } from "./QuotaBar";
 import { quotaUnavailableMessage } from "../lib/quota-refresh";
@@ -35,6 +36,7 @@ export function AccountQuotaPanels({
                 <span>{window.label}</span>
                 <span className="font-mono text-muted-foreground">{window.valueLabel ?? "Usage not reported"}</span>
               </div>
+              {quotaModelsNote(window) && <p className="text-xs text-muted-foreground">{quotaModelsNote(window)}</p>}
               {window.resetsAt && <p className="text-xs font-mono text-muted-foreground">Resets {formatDateTime(window.resetsAt)}</p>}
             </div>
           ) : (
@@ -42,6 +44,7 @@ export function AccountQuotaPanels({
               key={`${window.label}:${index}`}
               className="font-mono"
               label={window.label}
+              note={quotaModelsNote(window)}
               percentUsed={window.usedPercent}
               leftLabel={
                 window.valueLabel ??

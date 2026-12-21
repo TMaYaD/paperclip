@@ -6,6 +6,8 @@ interface QuotaBarProps {
   percentUsed: number;
   leftLabel: string;
   rightLabel?: string;
+  // secondary line under the header, e.g. which models a model window covers
+  note?: string | null;
   // shows a 2px destructive notch at the fill tip when true
   showDeficitNotch?: boolean;
   className?: string;
@@ -22,6 +24,7 @@ export function QuotaBar({
   percentUsed,
   leftLabel,
   rightLabel,
+  note,
   showDeficitNotch = false,
   className,
 }: QuotaBarProps) {
@@ -41,6 +44,7 @@ export function QuotaBar({
           )}
         </div>
       </div>
+      {note && <p className="text-xs text-muted-foreground">{note}</p>}
 
       {/* track — boxed border, square corners to match the theme */}
       <div className="relative h-2 w-full border border-border overflow-hidden">

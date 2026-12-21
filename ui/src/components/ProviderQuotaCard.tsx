@@ -2,6 +2,7 @@ import { AccountQuotaPanels } from "./AccountQuotaPanels";
 import { quotaUnavailableMessage } from "@/lib/quota-refresh";
 import { useMemo } from "react";
 import type { CostByProviderModel, CostWindowSpendRow, QuotaWindow, ProviderQuotaResult } from "@paperclipai/shared";
+import { quotaModelsNote } from "@paperclipai/shared";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { QuotaBar } from "./QuotaBar";
@@ -366,6 +367,7 @@ export function ProviderQuotaCard({
                               <span className="font-medium tabular-nums">{qw.usedPercent}% used</span>
                             ) : null}
                           </div>
+                          {quotaModelsNote(qw) && <p className="text-xs text-muted-foreground">{quotaModelsNote(qw)}</p>}
                           {qw.usedPercent != null && fillColor != null && (
                             <div className="h-2 w-full border border-border overflow-hidden">
                               <div
