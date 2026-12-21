@@ -72,6 +72,19 @@ export function antigravityNativeDistributionSpec(
   };
 }
 
+/**
+ * The pinned CLI's `usage` subcommand (v1.5.22+): the account's model-group
+ * quota as JSON. It opens no session and sends no prompt. Same verified closure
+ * as the ACP server; only the fixed arguments differ.
+ */
+export function antigravityUsageCommandSpec(
+  platform: NodeJS.Platform = process.platform,
+  architecture: string = process.arch,
+  options: { home?: string; environment?: NodeJS.ProcessEnv } = {},
+): NativeAcpxDistributionInput {
+  return { ...antigravityNativeDistributionSpec(platform, architecture, [], options), fixedArguments: ["usage", "--output-format", "json"] };
+}
+
 export async function verifyAntigravityInstallation(
   profile: QualifiedAcpxProfile,
   candidateAdmission?: AcpxCandidateStartupAdmission,

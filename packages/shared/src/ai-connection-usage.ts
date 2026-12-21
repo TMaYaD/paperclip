@@ -81,7 +81,8 @@ export function supportsAiConnectionUsage(provider: AiProvider, method: AiAuthMe
   if (aiGatewayUsageProbe(routing)) return true;
   // Another gateway's key is not a provider subscription credential.
   if (routing?.baseUrl) return false;
+  // Google sign-in usage comes from the pinned Antigravity CLI (`agy usage`), not an HTTP probe.
   return method === "subscription"
-    ? provider === "openai" || provider === "anthropic" || provider === "xai"
+    ? provider === "openai" || provider === "anthropic" || provider === "xai" || provider === "google"
     : provider === "openrouter";
 }

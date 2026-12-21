@@ -35,7 +35,7 @@ export class AntigravityModelDiscoveryCleanupError extends Error {
   }
 }
 
-function retainCatalogCleanup(
+export function retainCatalogCleanup(
   child: ChildProcessWithoutNullStreams | undefined,
   closed: Promise<void> | undefined,
   lease: VerifiedAcpxCommandLease | undefined,
@@ -83,14 +83,14 @@ function catalogFromSessionResult(value: unknown): AntigravityModelCatalog {
   return { models, defaultModelId: current };
 }
 
-/** Project `<home>/antigravity-acp/acp_token.json` into `<home>/antigravity-cli/antigravity-oauth-token`. */
-async function stageCliTokenFromAcpHome(home: string): Promise<{ canonical: string; cliTokenPath: string } | null> {
+/** Project `<home>/antigravity-acp/acp_token.json` into `<cliDir>/antigravity-oauth-token`
+ * (`<home>/antigravity-cli` by default; `agy usage` reads `$HOME/.gemini/antigravity-cli`). */
+export async function stageCliTokenFromAcpHome(home: string, cliDir = join(home, ANTIGRAVITY_CLI_TOKEN_DIR)): Promise<{ canonical: string; cliTokenPath: string } | null> {
   const acpTokenPath = join(home, "antigravity-acp", "acp_token.json");
   let raw: string;
   try { raw = await readFile(acpTokenPath, "utf8"); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return null; throw error; }
   const canonical = sanitizeAntigravityCredential(raw);
-  const cliDir = join(home, ANTIGRAVITY_CLI_TOKEN_DIR);
   await mkdir(cliDir, { recursive: true, mode: 0o700 });
   const stat = await lstat(cliDir);
   if (!stat.isDirectory() || stat.isSymbolicLink() || stat.uid !== process.getuid?.() || (stat.mode & 0o077) !== 0) {
@@ -106,7 +106,7 @@ async function stageCliTokenFromAcpHome(home: string): Promise<{ canonical: stri
 /** Copy back any rotated refresh token from agy's token file (its unified file on 1.6+,
  * else the staged `antigravity-oauth-token`) to `acp_token.json` durably before removing
  * the temporary CLI tokens. Never deletes them if saving a rotated refresh token fails. */
-async function syncAndCleanCliToken(home: string, staged: { canonical: string; cliTokenPath: string } | null): Promise<void> {
+export async function syncAndCleanCliToken(home: string, staged: { canonical: string; cliTokenPath: string } | null): Promise<void> {
   if (!staged) return;
   const cliDir = dirname(staged.cliTokenPath);
   let raw: string | null = null;

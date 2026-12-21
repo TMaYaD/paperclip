@@ -72,6 +72,26 @@ export async function fetchCompanyQuotaWindows(db: Db, companyId: string, userId
           return last ? { ...base, ok: true, windows: last.windows, capturedAt: last.capturedAt, observedAt: last.observedAt, stale: true, error: publicError }
             : { ...base, ok: false, windows: [], error: publicError, errorFamily: "provider_unavailable", rateLimited: true };
         }
+        if (base.provider === "google") {
+          // Each read starts the pinned Antigravity CLI, so share any read of this
+          // account (a budget check's or another viewer's) within the snapshot TTL.
+          const recent = latestAccountUsage(sharedKey);
+          const recentAt = recent?.observedAt ? Date.parse(recent.observedAt) : Number.NaN;
+          if (recent?.ok && Number.isFinite(recentAt) && Date.now() - recentAt < QUOTA_SNAPSHOT_TTL_MS) {
+            return { ...base, ok: true, windows: recent.windows, capturedAt: recent.observedAt!, observedAt: recent.observedAt };
+          }
+          const { usageToQuotaResult } = await import("./connection-usage-windows.js");
+          const usage = await service.budgetUsage(companyId, row.connection.id, row.grant.id);
+          const quota = usage ? usageToQuotaResult(usage) : null;
+          if (!quota?.ok) {
+            logger.warn({ companyId, accountKey, provider: base.provider, errorCode: usage?.errorCode ?? null }, "Connected account quota unavailable");
+            return { ...base, ok: false, windows: [], error: publicError,
+              errorFamily: usage?.errorCode === "authentication_required" ? "authentication_required" : "provider_unavailable" };
+          }
+          const observed = { ...base, ok: true, windows: quota.windows, capturedAt: new Date().toISOString() };
+          recordAccountUsage(sharedKey, observed);
+          return observed;
+        }
         try {
           const value = await service.credential(row);
           controller.signal.throwIfAborted();

@@ -285,6 +285,12 @@ export function aiConnectionService(db: Db) {
       row.connection.healthStatus !== "ok" || aiSubscriptionNeedsIsolatedLogin(row.connection.config)) {
       return { ...empty, status: "unavailable", errorCode: "connection_unavailable", message: "Reconnect or enable this AI connection before checking usage." };
     }
+    if (metadata.provider === "google" && metadata.method === "subscription" && !metadata.routing) {
+      // Read through the connection's own private Google home; the managed runtime saves any refreshed token.
+      const { antigravityConnectionUsage } = await import("./antigravity-connection-usage.js");
+      return { ...identity, ...await antigravityConnectionUsage(db, { companyId: row.connection.companyId,
+        connectionId: row.connection.id, grantId: row.grant.id, grantKind: row.grant.kind, subjectUserId: row.grant.subjectUserId }) };
+    }
     if (!supportsAiConnectionUsage(metadata.provider, metadata.method, metadata.routing)) {
       return { ...identity, ...await probeAiConnectionUsage(metadata, "") };
     }
@@ -1316,7 +1322,7 @@ export function aiConnectionService(db: Db) {
     const accounts = await rows(companyId);
     return accounts.flatMap(row => {
       const summary = visible.find(item => item.id === row.connection.id && item.grantId === row.grant.id);
-      if (!summary || summary.method !== "subscription" || !(includeOtherProviders ? ["openai", "anthropic", "xai"] : ["openai", "anthropic"]).includes(summary.provider)) return [];
+      if (!summary || summary.method !== "subscription" || !(includeOtherProviders ? ["openai", "anthropic", "xai"] : ["openai", "anthropic", "google"]).includes(summary.provider)) return [];
       return [{ ...row, summary }];
     });
   }

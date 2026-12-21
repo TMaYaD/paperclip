@@ -100,8 +100,8 @@ models. The provider failure text names the limit ("Opus limit"). This needs a
    probes and the local adapters). Tests use the recorded usage payloads.
 1b. Done: per-model budget rules (`model_filter` column, migration 0519,
    validators, service, gate, and the Models field in the rule editor) (D3).
-2. Google Antigravity reader (`agy usage --json`, on the pinned 1.6.1 from the
-   CLI bump), using the model-aware contract from day one.
+2. Done: Google Antigravity reader (`agy usage --output-format json` on the
+   pinned 1.6.1), using the model-aware contract.
 3. Costs and usage panel labels.
 4. Model-scoped reactive holds.
 
