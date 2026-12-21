@@ -2678,7 +2678,7 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
     } }).where(eq(agentWakeupRequests.id, f.requestId));
     return f;
   }
-  it("sends a saved follow-up once after its native source commits and the task is done", async () => {
+  it("settles a saved follow-up once after its native source commits and the task is done", async () => {
     const f = await committedQueuedSendFixture();
     const [sourceBefore] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, f.sourceRunId));
     const [coordinatorBefore] = await db.select().from(nativeRunFinalizations).where(eq(nativeRunFinalizations.runId, f.sourceRunId));
@@ -2687,23 +2687,21 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
     await heartbeat.resumeQueuedCommentInterrupt(f.companyId, f.requestId);
     await heartbeat.resumeQueuedCommentInterrupt(f.companyId, f.requestId);
     const [receipt] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, f.requestId));
-    expect(receipt).toMatchObject({ status: "coalesced", runId: expect.any(String) });
+    // A closed task settles the parked interrupt once. The saved comment stays on
+    // the issue, and no run starts for it.
+    expect(receipt).toMatchObject({ status: "cancelled", runId: null });
+    expect(receipt.error).toMatch(/terminal task/);
     const successors = await db.select().from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, f.companyId),
       eq(heartbeatRuns.issueId, f.issueId), sql`${heartbeatRuns.id} <> ${f.sourceRunId}`));
-    expect(successors).toHaveLength(1);
-    expect(successors[0]).toMatchObject({ id: receipt.runId, status: "queued",
-      contextSnapshot: { wakeCommentIds: [f.commentId] } });
-    const envelope = await buildExecutionContinuation({ db, companyId: f.companyId, issueId: f.issueId,
-      agentId: f.agentId, runId: successors[0].id, context: successors[0].contextSnapshot!,
-      summary: null, exposeLowTrustRaw: false });
-    expect(envelope.messages).toEqual(expect.arrayContaining([expect.objectContaining({ id: f.commentId,
-      body: "Show the unread count as a number" })]));
-    expect((await db.select().from(issues).where(eq(issues.id, f.issueId)))[0]).toMatchObject({ status: "todo" });
+    expect(successors).toHaveLength(0);
+    expect((await db.select().from(issues).where(eq(issues.id, f.issueId)))[0]).toMatchObject({ status: "done" });
+    expect((await db.select().from(issueComments).where(eq(issueComments.id, f.commentId)))[0])
+      .toMatchObject({ body: "Show the unread count as a number" });
     expect((await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, f.sourceRunId)))[0]).toEqual(sourceBefore);
     expect((await db.select().from(nativeRunFinalizations).where(eq(nativeRunFinalizations.runId, f.sourceRunId)))[0])
       .toEqual(coordinatorBefore);
   });
-  it.each(["failed", "cancelled"] as const)("sends a saved follow-up once after a %s native source and a task marked done", async status => {
+  it.each(["failed", "cancelled"] as const)("settles a saved follow-up once after a %s native source and a task marked done", async status => {
     const f = await committedQueuedSendFixture();
     await db.update(heartbeatRuns).set({ status }).where(eq(heartbeatRuns.id, f.sourceRunId));
     await db.update(nativeRunFinalizations).set({ phase: "terminal_failure" })
@@ -2714,19 +2712,19 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
     await heartbeat.resumeQueuedCommentInterrupt(f.companyId, f.requestId);
     await heartbeat.resumeQueuedCommentInterrupt(f.companyId, f.requestId);
     const [receipt] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, f.requestId));
-    expect(receipt).toMatchObject({ status: "coalesced", runId: expect.any(String) });
+    // A closed task settles the parked interrupt once. The saved comment stays on
+    // the issue, and no run starts for it.
+    expect(receipt).toMatchObject({ status: "cancelled", runId: null });
+    expect(receipt.error).toMatch(/terminal task/);
     const successors = await db.select().from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, f.companyId),
       eq(heartbeatRuns.issueId, f.issueId), sql`${heartbeatRuns.id} <> ${f.sourceRunId}`));
-    expect(successors).toHaveLength(1);
-    const envelope = await buildExecutionContinuation({ db, companyId: f.companyId, issueId: f.issueId,
-      agentId: f.agentId, runId: successors[0].id, context: successors[0].contextSnapshot!,
-      summary: null, exposeLowTrustRaw: false });
-    expect(envelope.messages).toEqual(expect.arrayContaining([expect.objectContaining({ id: f.commentId,
-      body: "Show the unread count as a number" })]));
-    expect((await db.select().from(issues).where(eq(issues.id, f.issueId)))[0]).toMatchObject({ status: "todo" });
+    expect(successors).toHaveLength(0);
+    expect((await db.select().from(issues).where(eq(issues.id, f.issueId)))[0]).toMatchObject({ status: "done" });
+    expect((await db.select().from(issueComments).where(eq(issueComments.id, f.commentId)))[0])
+      .toMatchObject({ body: "Show the unread count as a number" });
     expect((await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, f.sourceRunId)))[0]).toEqual(sourceBefore);
   });
-  it("blocks explicit Send on a done task before dispatch when its isolated worktree has no source", async () => {
+  it("settles an explicit Send on a done task before the isolated worktree guard runs", async () => {
     const f = await committedQueuedSendFixture();
     const settings = instanceSettingsService(db), experimental = await settings.getExperimental();
     await settings.updateExperimental({ enableIsolatedWorkspaces: true });
@@ -2736,22 +2734,24 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
         executionWorkspaceId: null }).where(eq(issues.id, f.issueId));
       await db.insert(heartbeatRuns).values({ companyId: f.companyId, agentId: f.agentId, status: "running" });
       await heartbeatService(db).resumeQueuedCommentInterrupt(f.companyId, f.requestId);
+      // The closed task settles the interrupt before any dispatch guard runs, so
+      // the isolated worktree never becomes the reason the Send is refused.
       expect(await db.select().from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, f.companyId),
         eq(heartbeatRuns.issueId, f.issueId), sql`${heartbeatRuns.id} <> ${f.sourceRunId}`))).toHaveLength(0);
+      const [receipt] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, f.requestId));
+      expect(receipt).toMatchObject({ status: "cancelled", runId: null });
+      expect(receipt.error).toMatch(/terminal task/);
       expect((await db.select().from(issues).where(eq(issues.id, f.issueId)))[0])
-        .toMatchObject({ status: "blocked", completedAt: null, executionState: null });
-      expect((await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, f.requestId)))[0])
-        .toMatchObject({ status: "deferred_issue_execution", runId: null });
+        .toMatchObject({ status: "done", executionState: null });
       expect(await db.select().from(agentWakeupRequests).where(and(eq(agentWakeupRequests.companyId, f.companyId),
-        eq(agentWakeupRequests.reason, "workspace_worktree_requires_project"))))
-        .toEqual([expect.objectContaining({ status: "skipped" })]);
+        eq(agentWakeupRequests.reason, "workspace_worktree_requires_project")))).toEqual([]);
       expect(await db.select().from(issueComments).where(eq(issueComments.issueId, f.issueId)))
-        .toEqual(expect.arrayContaining([expect.objectContaining({ body: expect.stringContaining("workspace_worktree_requires_project") })]));
+        .not.toEqual(expect.arrayContaining([expect.objectContaining({ body: expect.stringContaining("workspace_worktree_requires_project") })]));
     } finally { await settings.updateExperimental(experimental); }
   });
 
   it.each(["pending lease", "failed lease", "workspace owner", "coordinator owner", "uncommitted result", "missing result"] as const)(
-    "keeps explicit Send on a done task pending until its committed successful predecessor settles: %s", async fault => {
+    "settles an explicit Send on a done task while its committed successful predecessor is unsettled: %s", async fault => {
     const f = await committedQueuedSendFixture();
     const [lease] = await db.select().from(environmentLeases).where(eq(environmentLeases.id, f.lease.id));
     const [source] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, f.sourceRunId));
@@ -2774,8 +2774,11 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
     expect(await db.select().from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, f.companyId),
       eq(heartbeatRuns.issueId, f.issueId), sql`${heartbeatRuns.id} <> ${f.sourceRunId}`))).toHaveLength(0);
     expect((await db.select().from(issues).where(eq(issues.id, f.issueId)))[0].status).toBe("done");
-    expect((await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, f.requestId)))[0])
-      .toMatchObject({ status: "deferred_issue_execution", runId: null });
+    // The closed task settles the interrupt, so the predecessor state never
+    // decides whether the Send is delivered.
+    const [receipt] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, f.requestId));
+    expect(receipt).toMatchObject({ status: "cancelled", runId: null });
+    expect(receipt.error).toMatch(/terminal task/);
     await db.update(environmentLeases).set({ status: lease.status, releasedAt: lease.releasedAt,
       cleanupStatus: lease.cleanupStatus, metadata: lease.metadata }).where(eq(environmentLeases.id, lease.id));
     await db.update(heartbeatRuns).set({ runnerProfileJson: source.runnerProfileJson }).where(eq(heartbeatRuns.id, source.id));
@@ -2784,12 +2787,12 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
     await heartbeat.resumeQueuedCommentInterrupt(f.companyId, f.requestId);
     await heartbeat.resumeQueuedCommentInterrupt(f.companyId, f.requestId);
     expect(await db.select().from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, f.companyId),
-      eq(heartbeatRuns.issueId, f.issueId), sql`${heartbeatRuns.id} <> ${f.sourceRunId}`))).toHaveLength(1);
+      eq(heartbeatRuns.issueId, f.issueId), sql`${heartbeatRuns.id} <> ${f.sourceRunId}`))).toHaveLength(0);
     expect((await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, f.sourceRunId)))[0]).toEqual(source);
     expect((await db.select().from(nativeRunFinalizations).where(eq(nativeRunFinalizations.runId, f.sourceRunId)))[0]).toEqual(coordinator);
   });
 
-  it.each(["approval", "question"] as const)("keeps explicit Send on a done task behind its pending %s", async gate => {
+  it.each(["approval", "question"] as const)("settles an explicit Send on a done task behind its pending %s", async gate => {
     const f = await committedQueuedSendFixture();
     if (gate === "question") await db.insert(issueThreadInteractions).values({ companyId: f.companyId,
       issueId: f.issueId, kind: "ask_user_questions", status: "pending", payload: { version: 1, questions: [] } });
@@ -2803,8 +2806,9 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
     expect(await db.select().from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, f.companyId),
       eq(heartbeatRuns.issueId, f.issueId), sql`${heartbeatRuns.id} <> ${f.sourceRunId}`))).toHaveLength(0);
     expect((await db.select().from(issues).where(eq(issues.id, f.issueId)))[0].status).toBe("done");
-    expect((await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, f.requestId)))[0])
-      .toMatchObject({ status: "deferred_issue_execution", runId: null });
+    const [receipt] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, f.requestId));
+    expect(receipt).toMatchObject({ status: "cancelled", runId: null });
+    expect(receipt.error).toMatch(/terminal task/);
   });
 
   // A Retry asks for the accepted result, which now has its saved files. It is
