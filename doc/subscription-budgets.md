@@ -88,6 +88,17 @@ key without `Bearer`) and Kimi (`/coding/v1/usages`). Their response shapes are
 not officially documented; add a gateway by listing its domains and adding a
 probe that reports limits with `windowDurationSeconds`.
 
+### Provider refusals on a model's own allowance
+
+After a provider refuses a run for an exhausted allowance, Paperclip holds that
+agent's later runs on the same credential until the reported reset. If the
+agent now runs another model, the hold is released when the credential's
+latest quota reading, taken after the refusal, shows that only other models'
+windows are spent: every usage window that applies to the configured model
+has known usage below 100%, and some model window that does not cover it is
+at or past its limit. Example: Opus's weekly allowance is spent, and the agent
+moved to Sonnet. Without such a reading the hold stays.
+
 ## Provider changes during subscription waits
 
 The scheduled-retry sweep rechecks a subscription wait when the agent's current

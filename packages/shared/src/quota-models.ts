@@ -101,3 +101,20 @@ export function quotaModelsNote(window: { label: string; models?: QuotaModelSele
   const named = label.split(", ").every(model => contains(labelWords, words(model)));
   return named ? null : `Applies to ${label}`;
 }
+
+/** Usage windows a rule or a hold can read: the provider's session, daily, weekly and monthly allowances. */
+const USAGE_WINDOW_KEYS = new Set(["five_hour", "one_day", "seven_day", "thirty_day"]);
+
+/**
+ * Whether a quota reading shows that only other models' allowances are spent:
+ * every usage window that applies to `model` (account windows and its own) has
+ * a known usage below 100%, and some model window that does not cover `model`
+ * is at or past its limit. A hold placed after a refusal on that other model
+ * then need not hold a run on `model`. Unknown usage never releases a hold.
+ */
+export function quotaExhaustedOnlyForOtherModels(windows: readonly QuotaWindow[], model: QuotaRunModel): boolean {
+  const usage = windows.filter(window => window.key != null && USAGE_WINDOW_KEYS.has(window.key));
+  const applies = (window: QuotaWindow) => !window.models || quotaModelMatches(window.models, model);
+  if (usage.some(window => applies(window) && (window.usedPercent == null || window.usedPercent >= 100))) return false;
+  return usage.some(window => !applies(window) && window.usedPercent != null && window.usedPercent >= 100);
+}

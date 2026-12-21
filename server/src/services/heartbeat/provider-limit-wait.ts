@@ -4,7 +4,10 @@ import type { Db } from "@paperclipai/db";
 import { agents, heartbeatRuns } from "@paperclipai/db";
 import { logger } from "../../middleware/logger.js";
 import { AI_CONNECTION_POOL_WAIT_RETRY_REASON } from "../../modules/run-dispatch/index.js";
-import { aiRuntimeConnectionBindingSchema } from "@paperclipai/shared";
+import { aiRuntimeConnectionBindingSchema, localCredentialProviderForAdapter, quotaExhaustedOnlyForOtherModels, type ProviderQuotaResult } from "@paperclipai/shared";
+import { latestAccountUsageForGrant } from "../account-usage-observations.js";
+import { readQuotaSnapshot } from "../quota-windows.js";
+import { readConfiguredModelFromAdapterConfig } from "./workspaces.js";
 import {
   agentHasProviderLimitEvidence, agentProviderLimitCooldown, runProviderLimitCredential, runProviderQuotaScope, type ProviderLimitCredential,
 } from "../native-runtime/native-startup-retry.js";
@@ -47,6 +50,18 @@ export interface ProviderLimitWaitDependencies {
    * decided read-only before dispatch; null is the credential's default quota.
    */
   providerQuotaScope?: (agent: Agent, run: HeartbeatRun) => Promise<string | null>;
+  /** The latest quota reading of the credential the run would use; null when none is known. */
+  readQuotaObservation?: (agent: Agent, credential: ProviderLimitCredential) => Promise<ProviderQuotaResult | null>;
+}
+
+/** The latest quota reading of a credential: a managed grant's account, or the host login's local snapshot. */
+async function readCredentialQuotaObservation(agent: Agent, credential: ProviderLimitCredential): Promise<ProviderQuotaResult | null> {
+  if (credential.kind === "grants") return credential.grantIds.length === 1 ? latestAccountUsageForGrant(credential.grantIds[0]!) ?? null : null;
+  if (credential.kind !== "host") return null;
+  const provider = localCredentialProviderForAdapter(agent.adapterType);
+  if (!provider) return null;
+  const snapshot = await readQuotaSnapshot();
+  return snapshot.results.find(result => result.provider === provider && result.source !== "managed-connection") ?? null;
 }
 
 /** How an SSH environment signs the harness in; null when no SSH environment applies. */
@@ -83,6 +98,7 @@ export function createProviderLimitWait(db: Db, deps: ProviderLimitWaitDependenc
     // use another account, or whose limited account was revoked, is not held.
     // Most agents have no live limit, so resolving the account waits for one.
     let quotaScope: string | null = null;
+    let credential: ProviderLimitCredential | null = null;
     const cooldown = await agentHasProviderLimitEvidence(db, {
       companyId: run.companyId, agentId: run.agentId, runId: run.id, now,
     }).then(async limited => {
@@ -92,9 +108,10 @@ export function createProviderLimitWait(db: Db, deps: ProviderLimitWaitDependenc
         : deps.sshAuthentication ? await deps.sshAuthentication(agent, run) : null;
       // Dispatch checks again once the environment, and so the account, is known.
       if (ssh === "undecided") return null;
+      credential = await agentProviderLimitCredential(db, agent, run.responsibleUserId, ssh);
       return agentProviderLimitCooldown(db, {
         companyId: run.companyId, agentId: run.agentId, runId: run.id, now,
-        credential: await agentProviderLimitCredential(db, agent, run.responsibleUserId, ssh),
+        credential,
         quotaScope,
       });
     }).catch((err: unknown) => {
@@ -103,6 +120,19 @@ export function createProviderLimitWait(db: Db, deps: ProviderLimitWaitDependenc
       return null;
     });
     if (!cooldown) return false;
+    // A refusal on another model's own allowance (an Opus weekly limit after the
+    // agent moved to Sonnet) need not hold this run. Release it only when a quota
+    // reading taken after the refusal shows that only other models are spent and
+    // every allowance this run draws on has room. Anything less keeps the hold.
+    if (quotaScope === null && credential !== null
+      && await modelScopedLimitReleases(agent, credential, cooldown.observedAt).catch((err: unknown) => {
+        logger.warn({ err, runId: run.id }, "quota reading unavailable for a model-scoped provider limit");
+        return false;
+      })) {
+      logger.info({ runId: run.id, agentId: agent.id, sourceRunId: cooldown.sourceRunId },
+        "provider limit is spent only on another model; the run is not held");
+      return false;
+    }
     const resetAt = cooldown.resetAt.toISOString();
     const message = quotaScope !== null
       // A limit on a separate quota (such as Google's Antigravity CLI for swarms) holds only that kind of work.
@@ -164,6 +194,16 @@ export function createProviderLimitWait(db: Db, deps: ProviderLimitWaitDependenc
       }
     }
     return true;
+  }
+
+  async function modelScopedLimitReleases(agent: Agent, credential: ProviderLimitCredential, refusedAt: Date): Promise<boolean> {
+    const model = readConfiguredModelFromAdapterConfig(agent.adapterConfig as Record<string, unknown> | null);
+    if (!model) return false;
+    const observation = await (deps.readQuotaObservation ?? readCredentialQuotaObservation)(agent, credential);
+    if (!observation?.ok || observation.stale) return false;
+    const observedAt = observation.observedAt ? Date.parse(observation.observedAt) : Number.NaN;
+    if (!Number.isFinite(observedAt) || observedAt < refusedAt.getTime()) return false;
+    return quotaExhaustedOnlyForOtherModels(observation.windows, { id: model });
   }
 
   return { deferRunForProviderLimit };
