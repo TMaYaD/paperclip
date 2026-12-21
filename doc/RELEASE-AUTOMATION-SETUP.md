@@ -255,6 +255,8 @@ The merge uses a dedicated GitHub App. Do not reuse `commitperclip` or bypass th
 
 The workflow mints the app token after dependency resolution finishes and merges only the commit it pushed (`--match-head-commit`). A commit anyone else pushes to `chore/refresh-lockfile` makes the merge fail.
 
+A repository without that app still runs the refresh. When `LOCKFILE_BOT_CLIENT_ID` is unset the workflow skips the token and the merge, reports that the refresh pull request waits for a maintainer, and finishes successfully. The refresh pull request then needs the same maintainer merge that any other pull request needs. Set the variable and the secret on the `lockfile-refresh` environment to let the bot merge on its own.
+
 ## 9. Protect Release Infrastructure Specifically
 
 These files should always trigger code owner review:

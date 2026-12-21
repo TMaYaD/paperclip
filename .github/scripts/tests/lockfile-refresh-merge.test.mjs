@@ -36,8 +36,14 @@ test("the bot token is minted only after resolution and the release-age gate", (
 test("the gate runs only for an open PR, and the bot acts only when the gate passes", () => {
   assert.equal(condition("Check release age of added package versions"), "steps.upsert-pr.outputs.pr_url != ''");
   assert.equal(condition("Hold lockfile PR for review"), "steps.release-age.outputs.eligible == 'false'");
-  assert.equal(condition("Create lockfile bot token"), "steps.release-age.outputs.eligible == 'true'");
-  assert.equal(condition("Merge lockfile PR"), "steps.release-age.outputs.eligible == 'true'");
+  // The bot merges only when the repository configured a lockfile bot app.
+  // Without one the refresh opens the pull request and a maintainer merges it.
+  assert.equal(condition("Report a refresh that waits for a maintainer"),
+    "steps.release-age.outputs.eligible == 'true' && vars.LOCKFILE_BOT_CLIENT_ID == ''");
+  assert.equal(condition("Create lockfile bot token"),
+    "steps.release-age.outputs.eligible == 'true' && vars.LOCKFILE_BOT_CLIENT_ID != ''");
+  assert.equal(condition("Merge lockfile PR"),
+    "steps.release-age.outputs.eligible == 'true' && steps.bot-token.outputs.token != ''");
 });
 
 test("a held refresh keeps its versions through the next master run's artifact", () => {
