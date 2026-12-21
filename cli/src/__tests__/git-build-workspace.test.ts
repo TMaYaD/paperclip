@@ -131,15 +131,29 @@ it("keeps compiled Rust crates beside the source across reused builds", async ()
   });
 });
 
-it("never reuses compiled crates from a failed build", async () => {
-  let failed = "";
-  await expect(withGitBuildWorkspace("owner/repo", paths, async (_source, workspace) => {
-    failed = workspace.cargoTargetDir;
-    write(path.join(workspace.cargoTargetDir, "release/half-written.rlib"));
-    throw new Error("build failed");
-  })).rejects.toThrow("build failed");
+it("keeps compiled crates from an interrupted build; cargo locks and fingerprints its own target dir", async () => {
+  let failedSource = "";
+  let failedTarget = "";
+  await expect(withGitBuildWorkspace("owner/repo", paths, async (source, workspace) => {
+    failedSource = source;
+    failedTarget = workspace.cargoTargetDir;
+    write(path.join(workspace.cargoTargetDir, "release/deps/libserde-1.rlib"), "compiled");
+    throw new Error("stopping on signal");
+  })).rejects.toThrow("stopping on signal");
+  await withGitBuildWorkspace("owner/repo", paths, async (source, workspace) => {
+    expect(source).not.toBe(failedSource);
+    expect(fs.readdirSync(source)).toEqual([]);
+    expect(workspace.cargoTargetDir).toBe(failedTarget);
+    expect(fs.readFileSync(path.join(workspace.cargoTargetDir, "release/deps/libserde-1.rlib"), "utf8")).toBe("compiled");
+  });
+});
+
+it("discards compiled crates on a forced clean build", async () => {
   await withGitBuildWorkspace("owner/repo", paths, async (_source, workspace) => {
-    expect(workspace.cargoTargetDir).not.toBe(failed);
+    write(path.join(workspace.cargoTargetDir, "release/deps/libserde-1.rlib"), "compiled");
+  });
+  vi.stubEnv("PAPERCLIP_GIT_INSTALL_CLEAN", "1");
+  await withGitBuildWorkspace("owner/repo", paths, async (_source, workspace) => {
     expect(fs.readdirSync(workspace.cargoTargetDir)).toEqual([]);
   });
 });
