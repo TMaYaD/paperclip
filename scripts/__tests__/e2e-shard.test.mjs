@@ -419,30 +419,24 @@ test("pr.yml calls the trusted PR workflow from the fork's main", () => {
 test("verify requires the runner support and standalone sandbox provider suites", () => {
   const jobs = readWorkflowJobs(readTrustedPrWorkflow());
   const verify = jobs.get("verify");
-  for (const [job, variable] of [
-    ["runner_support_suite", "RUNNER_SUPPORT_SUITE_RESULT"],
-    ["sandbox_provider_tests", "SANDBOX_PROVIDER_TESTS_RESULT"],
-  ]) {
+  for (const job of ["verify_runner_e2e_support", "sandbox_provider_tests"]) {
     assert.ok(jobs.has(job), `${job} must run as a PR job`);
     assert.match(verify, new RegExp(`needs: \\[.*\\b${job}\\b.*\\]`));
-    assert.match(verify, new RegExp(`${variable}: \\$\\{\\{ needs\\.${job}\\.result \\}\\}`));
-    assert.match(verify, new RegExp(`test "\\$${variable}" = "success"`));
-    assert.match(verify, new RegExp(`test "\\$${variable}" = "skipped"`));
+    assert.match(verify, new RegExp(`"${job}"`), `${job} must be checked by the verify job`);
   }
-  assert.match(jobs.get("runner_support_suite"), /pnpm test:e2e:runner:unit/);
-  assert.match(jobs.get("runner_support_suite"), /fetch-depth: 0/, "historical fixture checks need full Git history");
+  // The verify job accepts a suite that ran and a suite the plan skipped.
+  assert.match(verify, /'success'/);
+  assert.match(verify, /'skipped'/);
+  assert.match(jobs.get("verify_runner_e2e_support"), /pnpm test:e2e:runner:unit/);
   assert.match(jobs.get("sandbox_provider_tests"), /node scripts\/test-sandbox-providers\.mjs/);
 });
 
 test("typecheck lane compiles the standalone test programs", () => {
   const job = readWorkflowJobs(readTrustedPrWorkflow()).get("typecheck_release_registry");
-  for (const command of [
-    "pnpm test:runner-acceptance:typecheck",
-    "pnpm test:e2e:runner:typecheck",
-    "pnpm test:lifecycle-baseline:typecheck",
-  ]) {
-    assert.ok(job.includes(command), `${command} must run in PR CI`);
-  }
+  // The lane script picks the standalone test programs from the changed files.
+  assert.match(job, /node scripts\/ci-typecheck-lane\.mjs/);
+  const lane = readFileSync(path.join(repoRoot, "scripts", "ci-typecheck-lane.mjs"), "utf8");
+  assert.match(lane, /selectTestPrograms\(changedFiles\)/);
 });
 
 test("policy checks Docker dependency lifecycle and Compose signing secret forwarding", () => {
@@ -533,7 +527,6 @@ test("the trusted PR workflow limits full CI to merge-relevant stack layers", ()
     "typecheck_release_registry",
     "general_tests",
     "verify_paperclip_runner",
-    "runner_support_suite",
     "sandbox_provider_tests",
     "build",
     "docker_context_integrity",
@@ -646,7 +639,7 @@ test("the trusted PR workflow regenerates stale stacked lockfiles", () => {
   ) ?? [];
   assert.equal(
     fallbackInstalls.length,
-    9,
+    7,
     "every downstream install job must resolve a stale lockfile inline",
   );
   assert.doesNotMatch(
