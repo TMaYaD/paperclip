@@ -14,7 +14,8 @@ import { checkTemplate } from './check-pr-template.mjs';
 import { checkLinkedIssue } from './check-pr-linked-issue.mjs';
 import { checkDedupSearch } from './check-pr-dedup-search.mjs';
 import { checkTestCoverage } from './check-pr-test-coverage.mjs';
-import { checkLockfile } from './check-pr-lockfile.mjs';
+import { checkLockfile, readPullRequestProofPin } from './check-pr-lockfile.mjs';
+import { REPORT_LOCK_FILES } from './lockfile-trust.mjs';
 import { checkDependencies } from './check-pr-dependencies.mjs';
 import { checkReleaseBootstrap } from './check-pr-release-bootstrap.mjs';
 import { checkCoauthors, fetchAllPullRequestCommits } from './check-pr-coauthors.mjs';
@@ -122,6 +123,17 @@ async function main() {
   const author = PR_AUTHOR ?? pr.user.login;
   const branch = PR_BRANCH ?? pr.head.ref;
 
+  // A proof that re-pins the unchanged committed lock changes no lock content. The
+  // lookup is advisory, so a failed read only means the gate keeps its strict answer.
+  let proofPin = null;
+  if (files.some((file) => REPORT_LOCK_FILES.includes(file.filename))) {
+    try {
+      proofPin = await readPullRequestProofPin(ghFetch, GH_TOKEN, GH_REPO, pr.head.sha, pr.base.sha);
+    } catch (error) {
+      console.error(`proof pin lookup skipped: ${error.message}`);
+    }
+  }
+
   // Run all quality gates (pure functions run sync, deps check is async)
   const prTitle = pr.title ?? '';
   const [templateResult, issueResult, dedupResult, testResult, lockfileResult, depsResult, bootstrapResult] =
@@ -130,7 +142,7 @@ async function main() {
       Promise.resolve(checkLinkedIssue(prBody, prTitle)),
       Promise.resolve(checkDedupSearch(prBody, prTitle)),
       Promise.resolve(checkTestCoverage(files, prTitle)),
-      Promise.resolve(checkLockfile(files, author, branch)),
+      Promise.resolve(checkLockfile(files, author, branch, proofPin)),
       checkDependencies(files, GH_TOKEN, GH_REPO, prNumber, pr.base?.ref),
       checkReleaseBootstrap(files, GH_TOKEN, GH_REPO, prNumber, pr.base?.ref),
     ]);

@@ -23,17 +23,16 @@ test('refresh PR lookup and creation explicitly target the default branch', () =
   assert.match(workflow, /gh pr create \\\n\s+--head "\$BRANCH" \\\n\s+--base "\$BASE_BRANCH"/);
 });
 
-test('manual dispatch cannot automatically merge the generated repair', () => {
-  const mergeStep = workflow.split('      - name: Enable auto-merge for lockfile PR\n')[1];
-  assert.ok(mergeStep);
-  assert.match(mergeStep, /if: github.event_name == 'push' && steps.upsert-pr.outputs.pr_url != ''/);
-});
+// The workflow no longer auto-merges: it mints the bot token and merges only
+// after the release-age gate passes, and only the commit it pushed. That
+// invariant lives in lockfile-refresh-merge.test.mjs, which asserts the merge
+// step's condition, the token ordering and the matched head commit.
 
 test('generated bot PR satisfies the existing quality gates and uses valid shell', () => {
-  const body = workflow.match(/<<'BODY'\n([\s\S]*?)\n          BODY\n/)?.[1]
+  const body = workflow.match(/<<'PR_BODY'\n([\s\S]*?)\n          PR_BODY\n/)?.[1]
     .split('\n').map(line => line.replace(/^          /, '')).join('\n');
   assert.ok(body);
-  const title = 'chore(lockfile): refresh pnpm-lock.yaml';
+  const title = 'chore(lockfile): refresh pnpm lockfiles';
   const files = [{ filename: 'pnpm-lock.yaml', status: 'modified' }];
   for (const result of [checkTemplate(body), checkLinkedIssue(body, title), checkDedupSearch(body, title),
     checkTestCoverage(files, title), checkLockfile(files, 'github-actions[bot]', 'chore/refresh-lockfile')]) {

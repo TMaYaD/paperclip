@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkLockfile } from '../check-pr-lockfile.mjs';
+import { createHash } from 'node:crypto';
+import { checkLockfile, readPullRequestProofPin } from '../check-pr-lockfile.mjs';
 
 const makeFiles = (filenames) => filenames.map(f => ({ filename: f, status: 'modified' }));
 
@@ -59,4 +60,29 @@ test('fails when a regular user changes a sandbox provider lockfile', () => {
 test('passes when Dependabot changes a sandbox provider lockfile', () => {
   const files = makeFiles(['packages/plugins/sandbox-providers/daytona/package.json', 'packages/plugins/sandbox-providers/daytona/pnpm-lock.yaml']);
   assert.equal(checkLockfile(files, 'dependabot[bot]', 'dependabot/npm_and_yarn/packages/plugins/sandbox-providers/daytona/zod-4.6.6').passed, true);
+});
+
+test('passes when a proof re-pins the unchanged committed lock', () => {
+  const files = makeFiles(['tests/runner-e2e/report-lock.json', 'tests/runner-e2e/report-lock.patch']);
+  assert.equal(checkLockfile(files, 'someuser', 'fix/bug', { allowed: true }).passed, true);
+  assert.equal(checkLockfile(files, 'someuser', 'fix/bug', { allowed: false }).passed, false);
+  assert.equal(checkLockfile(files, 'someuser', 'fix/bug').passed, false);
+});
+
+test('reads a proof pin that admits the unchanged committed lock', async () => {
+  const lock = Buffer.from('lockfile\n');
+  const policy = Buffer.from(JSON.stringify({ inputSha256: 'a'.repeat(64), outputSha256: 'a'.repeat(64),
+    patchSha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855' }));
+  const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
+  const proof = JSON.parse(policy.toString('utf8'));
+  proof.inputSha256 = sha256(lock);
+  proof.outputSha256 = sha256(lock);
+  const files = {
+    'tests/runner-e2e/report-lock.json': Buffer.from(JSON.stringify(proof)),
+    'pnpm-lock.yaml': lock,
+  };
+  const fetchFromGitHub = async (path) => ({ content: files[path.split('/contents/')[1].split('?')[0]].toString('base64') });
+  const pin = await readPullRequestProofPin(fetchFromGitHub, 'token', 'owner/repo', 'head', 'base');
+  assert.equal(pin.allowed, true);
+  assert.equal(pin.lockSha256, sha256(lock));
 });

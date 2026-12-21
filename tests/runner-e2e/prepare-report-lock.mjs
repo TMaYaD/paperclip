@@ -10,10 +10,13 @@ export async function prepareReportLock(root = path.resolve(import.meta.dirname,
   const policy = JSON.parse(await readFile(path.join(root, 'tests/runner-e2e/report-lock.json'), 'utf8'));
   const lockPath = path.join(root, 'pnpm-lock.yaml');
   const bytes = await readFile(lockPath), current = sha256(bytes);
-  if (current === policy.outputSha256) return 'already-reviewed';
-  if (current !== policy.inputSha256) throw new Error('Reporting lock changed; review the dependency correction before install');
+  // The committed patch is authenticated on every install, even when the
+  // committed lock already is the reviewed output and no correction applies.
   const patch = await readFile(path.join(root, 'tests/runner-e2e/report-lock.patch'));
   if (sha256(patch) !== policy.patchSha256) throw new Error('Reviewed reporting lock patch changed');
+  if (current === policy.outputSha256) return 'already-reviewed';
+  if (current !== policy.inputSha256) throw new Error('Reporting lock changed; review the dependency correction before install');
+  if (patch.length === 0) throw new Error('Reporting correction must change only the lockfile');
   const result = execFileSync('git', ['apply', '--numstat', '-'], { cwd: root, input: patch, encoding: 'utf8' });
   if (!/^\d+\s+\d+\s+pnpm-lock\.yaml\n$/.test(result)) throw new Error('Reporting correction must change only the lockfile');
   const temporary = await mkdtemp(path.join(tmpdir(), 'eval-reviewed-lock-'));
@@ -45,7 +48,7 @@ export async function refreshReportLock(root = path.resolve(import.meta.dirname,
     // The trusted lock already resolves, so admit it exactly. No correction is needed.
     await writeFile(path.join(directory, 'report-lock.patch'), '');
     await writeFile(policyPath, JSON.stringify({ inputSha256, outputSha256: inputSha256, patchSha256: sha256(''),
-      basis: 'Admitted by the trusted master lockfile refresh after a verified Dependabot lockfile merged. No correction is needed.' }, null, 2) + '\n');
+      basis: 'Admitted by the trusted lockfile refresh after a reviewed lockfile merge. No correction is needed.' }, null, 2) + '\n');
     return 'refreshed';
   }
   const patch = execFileSync('git', ['diff', '--no-ext-diff', '--no-textconv', '--no-color', 'HEAD', '--', 'pnpm-lock.yaml'], { cwd: root });

@@ -6,16 +6,22 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
   classifyPullRequest,
+  EMPTY_PATCH_SHA256,
   findDependabotLockCommit,
   findMergedDependabotPull,
+  findMergedRepositoryPull,
   isDependabotCommit,
   isGitHubSignedCommit,
   LOCKFILES,
   PROVIDER_LOCKFILES,
+  readProofPin,
 } from '../lockfile-trust.mjs';
 
 const repo = 'paperclipai/paperclip';
 const base = { author: 'someuser', headRepo: repo, baseRepo: repo, headRef: 'fix/bug', dependabotLockCommits: {} };
+const lockSha = 'c'.repeat(64);
+const proofPin = { inputSha256: lockSha, outputSha256: lockSha, patchSha256: EMPTY_PATCH_SHA256, emptyPatch: true,
+  lockSha256: lockSha, unchangedLock: true };
 
 test('allows a pull request that does not change lock content', () => {
   assert.deepEqual(
@@ -34,6 +40,42 @@ test('blocks a contributor change to the reporting-lock proof', () => {
   const result = classifyPullRequest({ ...base, changedPaths: ['tests/runner-e2e/report-lock.patch'] });
   assert.equal(result.allowed, false);
   assert.match(result.reason, /report-lock\.patch/);
+});
+
+test('allows a proof that re-pins the unchanged committed lock', () => {
+  const result = classifyPullRequest({ ...base,
+    changedPaths: ['tests/runner-e2e/report-lock.json', 'tests/runner-e2e/report-lock.patch'], proofPin });
+  assert.equal(result.allowed, true);
+  assert.equal(result.writer, 'proof-repin');
+});
+
+test('blocks a proof that names another lock, a changed lock, or a correction', () => {
+  const variants = [
+    { ...proofPin, outputSha256: 'd'.repeat(64) },
+    { ...proofPin, inputSha256: 'd'.repeat(64) },
+    { ...proofPin, unchangedLock: false },
+    { ...proofPin, emptyPatch: false },
+    { ...proofPin, patchSha256: 'd'.repeat(64), emptyPatch: false },
+  ];
+  for (const pin of variants) {
+    const result = classifyPullRequest({ ...base,
+      changedPaths: ['tests/runner-e2e/report-lock.json'], proofPin: pin });
+    assert.equal(result.allowed, false, JSON.stringify(pin));
+  }
+});
+
+test('blocks a proof re-pin that also changes a lockfile', () => {
+  const result = classifyPullRequest({ ...base,
+    changedPaths: ['pnpm-lock.yaml', 'tests/runner-e2e/report-lock.json'], proofPin });
+  assert.equal(result.allowed, false);
+});
+
+test('reads a proof pin and rejects a proof without the expected hashes', () => {
+  const policy = { inputSha256: lockSha, outputSha256: lockSha, patchSha256: EMPTY_PATCH_SHA256 };
+  assert.deepEqual(readProofPin(() => JSON.stringify(policy)),
+    { inputSha256: lockSha, outputSha256: lockSha, patchSha256: EMPTY_PATCH_SHA256, emptyPatch: true });
+  assert.equal(readProofPin(() => '{ not json'), null);
+  assert.equal(readProofPin(() => JSON.stringify({ outputSha256: lockSha })), null);
 });
 
 test('blocks a contributor branch named like the refresh branch', () => {
@@ -153,8 +195,18 @@ test('finds the merged Dependabot pull request for a master commit', () => {
   assert.equal(findMergedDependabotPull([pull({ base: { ref: 'release' } })], 'm', 'master'), null);
 });
 
-test('trusts only merge commits that GitHub created and signed', () => {
-  assert.equal(isGitHubSignedCommit({ committer: { login: 'web-flow' }, commit: { verification: { committer: 'web-flow', verified: true } } }), true);
+test('finds the merged pull request that carried a lock change into the default branch', () => {
+  const pull = (overrides) => ({ number: 111, user: { login: 'someuser' }, merged_at: '2026-12-14T11:36:56Z',
+    base: { ref: 'main' }, head: { repo: { full_name: repo } }, ...overrides });
+  assert.equal(findMergedRepositoryPull([pull({})], 'main', repo)?.number, 111);
+  assert.equal(findMergedRepositoryPull([pull({ merged_at: null })], 'main', repo), null);
+  assert.equal(findMergedRepositoryPull([pull({ base: { ref: 'release' } })], 'main', repo), null);
+  assert.equal(findMergedRepositoryPull([pull({ head: { repo: { full_name: 'someone/paperclip' } } })], 'main', repo), null);
+  // A Dependabot pull request keeps the stricter verification path.
+  assert.equal(findMergedRepositoryPull([pull({ user: { login: 'dependabot[bot]' } })], 'main', repo), null);
+});
+
+test('trusts only merge commits that GitHub created and signed', () => {  assert.equal(isGitHubSignedCommit({ committer: { login: 'web-flow' }, commit: { verification: { committer: 'web-flow', verified: true } } }), true);
   assert.equal(isGitHubSignedCommit({ committer: { login: 'web-flow' }, commit: { verification: { committer: 'web-flow', verified: false } } }), false);
   assert.equal(isGitHubSignedCommit({ committer: { login: 'someuser' }, commit: { verification: { committer: 'web-flow', verified: true } } }), false);
   assert.equal(isGitHubSignedCommit(null), false);
