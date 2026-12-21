@@ -306,9 +306,15 @@ jobs:
       # step can read it. The lockfile bot is a master ruleset bypass actor in
       # pull_request mode: it can merge PRs past checks and review, but cannot
       # push to master directly. See doc/RELEASE-AUTOMATION-SETUP.md.
+      - name: Report a refresh that waits for a maintainer
+        if: steps.release-age.outputs.eligible == 'true' && vars.LOCKFILE_BOT_CLIENT_ID == ''
+        run: |
+          echo "::notice title=Lockfile PR awaits a maintainer::This repository has no lockfile bot app, so the refresh opens the pull request and leaves the merge to a maintainer."
+          echo "writer=maintainer" >> "$GITHUB_OUTPUT"
+
       - name: Create lockfile bot token
         id: bot-token
-        if: steps.release-age.outputs.eligible == 'true'
+        if: steps.release-age.outputs.eligible == 'true' && vars.LOCKFILE_BOT_CLIENT_ID != ''
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
         with:
           client-id: ${{ vars.LOCKFILE_BOT_CLIENT_ID }}
@@ -317,7 +323,7 @@ jobs:
           permission-pull-requests: write
 
       - name: Merge lockfile PR
-        if: steps.release-age.outputs.eligible == 'true'
+        if: steps.release-age.outputs.eligible == 'true' && steps.bot-token.outputs.token != ''
         env:
           GH_TOKEN: ${{ steps.bot-token.outputs.token }}
           PR_URL: ${{ steps.upsert-pr.outputs.pr_url }}
