@@ -102,7 +102,8 @@ models. The provider failure text names the limit ("Opus limit"). This needs a
    validators, service, gate, and the Models field in the rule editor) (D3).
 2. Done: Google Antigravity reader (`agy usage --output-format json` on the
    pinned 1.6.1), using the model-aware contract.
-3. Costs and usage panel labels.
+3. Done: Costs and usage panel labels ("Applies to …" under a model window
+   whose label does not already name its models).
 4. Model-scoped reactive holds.
 
 ## Decisions (2026-12-21)

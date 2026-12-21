@@ -1,6 +1,6 @@
 import { useMutation } from "@tanstack/react-query";
 import type { AiConnectionUsage, AiConnectionUsageLimit, AiManagedConnectionSummary } from "@paperclipai/shared";
-import { supportsAiConnectionUsage } from "@paperclipai/shared";
+import { quotaModelsNote, supportsAiConnectionUsage } from "@paperclipai/shared";
 import { aiConnectionsApi } from "@/api/ai-connections";
 import { describeError } from "@/api/errors";
 import { Button } from "@/components/ui/button";
@@ -33,6 +33,8 @@ function limitValue(window: AiConnectionUsageLimit) {
 
 function limitDetails(window: AiConnectionUsageLimit) {
   const details: string[] = [];
+  const models = quotaModelsNote(window);
+  if (models) details.push(models);
   if (window.allowed === false) details.push("Blocked");
   else if (window.limitReached === true) details.push("Limit reached");
   if (window.allowed === true && (window.limitReached === true || window.usedPercent == null)) details.push("Usage allowed");
