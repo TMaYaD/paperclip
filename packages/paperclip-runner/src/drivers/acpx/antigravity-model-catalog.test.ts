@@ -41,7 +41,7 @@ describe("Antigravity model catalog generator", () => {
   it("accepts the committed catalog against the checked-in runtime declaration", async () => {
     const catalog = await generator.checkAntigravityModelCatalog();
     expect(catalog.apiKey.models).toHaveLength(25);
-    expect(catalog.source.runtimeVersion).toBe("1.5.19");
+    expect(catalog.source.runtimeVersion).toBe("1.6.1");
   });
 
   it("rejects the catalog once the pinned runtime changes", async () => {
@@ -50,7 +50,7 @@ describe("Antigravity model catalog generator", () => {
     declaration.version = "1.5.20";
     await writeFile(join(directory, "declaration.json"), JSON.stringify(declaration));
     await expect(generator.checkAntigravityModelCatalog({ declarationPath: join(directory, "declaration.json") })).rejects.toThrow(/stale/);
-    declaration.version = "1.5.19";
+    declaration.version = "1.6.1";
     declaration.platforms["darwin-arm64"].archiveSha256 = "0".repeat(64);
     await writeFile(join(directory, "declaration.json"), JSON.stringify(declaration));
     await expect(generator.checkAntigravityModelCatalog({ declarationPath: join(directory, "declaration.json") })).rejects.toThrow(/stale/);

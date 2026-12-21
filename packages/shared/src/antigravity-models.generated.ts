@@ -5,10 +5,10 @@
 export const ANTIGRAVITY_GENERATED_MODEL_CATALOG = {
   "schema": "paperclip.antigravity.model_catalog.v1",
   "source": {
-    "runtimeVersion": "1.5.19",
+    "runtimeVersion": "1.6.1",
     "platform": "darwin-arm64",
-    "archiveSha256": "4f1603c9de8c993a83a12ec06b7342b6fb7c27853e9d9fb6c786286461d1ff50",
-    "closureSha256": "83d5143264b2f6e944eae9dda9dbdb489e2a7805b2c5246990bf4756e0f6502c"
+    "archiveSha256": "9308bbf606a651a87bce3aa554c29aad4f4e3f7cec3af0c1b1099a7446dfccaf",
+    "closureSha256": "abb4ff7bf64dd1d1882ab6cf292e7a4afaf2c4b6bc629e6be94828de2a0161c9"
   },
   "apiKey": {
     "defaultModelId": "gemini-3.1-pro-low",

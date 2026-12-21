@@ -1,8 +1,8 @@
 // Compiled-in copy of antigravity-cli-distributions.json; antigravity-cli-pins.test.ts
 // keeps the two equal. A file read at launch never establishes trust.
 export const ANTIGRAVITY_CLI_DISTRIBUTION = {
-  version: "1.5.19",
-  build: "1.5.19-4821414830800896",
+  version: "1.6.1",
+  build: "1.6.1-5833254750781440",
   args: [
     "acp"
   ],
@@ -12,48 +12,48 @@ export const ANTIGRAVITY_CLI_DISTRIBUTION = {
   platforms: {
     "darwin-arm64": {
       executable: "agy",
-      closureSha256: "83d5143264b2f6e944eae9dda9dbdb489e2a7805b2c5246990bf4756e0f6502c",
+      closureSha256: "abb4ff7bf64dd1d1882ab6cf292e7a4afaf2c4b6bc629e6be94828de2a0161c9",
       entries: [
         {
           path: "agy",
-          sha256: "757cf6cc4e88ca128a797d8275991537af0cc7943fbefc1c207332d32aabf0f7",
-          size: 229574304,
+          sha256: "dac8e7543ff4327494157505beac2f0ceb9f4f36c8a2040a7508da451c3c202f",
+          size: 300404064,
           executable: true
         }
       ]
     },
     "darwin-x64": {
       executable: "agy",
-      closureSha256: "4d9bca68a74eefbea4aa2545eb50b36afbd5c5b81d9f1278388611f89ec0a0ca",
+      closureSha256: "b7615f2b0a77d19bfb8273f9f1491084ac5c44ac8a8bb41e8285da29b66cd014",
       entries: [
         {
           path: "agy",
-          sha256: "f991bce221d115f5fb3e1fae509d6f22aeaa68a904c05f236749dc20fe5ac1dc",
-          size: 239536144,
+          sha256: "74c8043b339345e76c8b04d27d61b8856794d9e345a0abb5fecce33173fb261e",
+          size: 315486432,
           executable: true
         }
       ]
     },
     "linux-x64": {
       executable: "agy",
-      closureSha256: "8af424d013ce999900951e707888199ad63f4681ef8c5a5cd4ccae43ba60bfe6",
+      closureSha256: "966f11afc4d1fcc2796e39501806d6c126017db5eefd50e229d34cd26d745904",
       entries: [
         {
           path: "agy",
-          sha256: "1030610322de110757a2e4b811187ba06ff14a81a8f1cb10ac66935690250cbe",
-          size: 281375456,
+          sha256: "93a2c733b736b700109b4efe9455e553fd97727d69f3dd3974cda0229b899a57",
+          size: 369959912,
           executable: true
         }
       ]
     },
     "linux-arm64": {
       executable: "agy",
-      closureSha256: "abbc84893dde911e12878bb611f9e068796686259efcaf9a2bd2e312a4626c8e",
+      closureSha256: "00389e4cbbdc89133aef456a2af79f0e2031f23fcc89c43de0036eb303fe7662",
       entries: [
         {
           path: "agy",
-          sha256: "f7eb360ab67f74f8307302fc5948775155be3a68b65763fe3c62aceda728a968",
-          size: 263475936,
+          sha256: "c32b066ef5848426612943928e3c75d1fff754600c35257762bde95b56461110",
+          size: 347755496,
           executable: true
         }
       ]

@@ -2,7 +2,7 @@ import { constants } from "node:fs";
 import { lstat, mkdir, open, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
-  ANTIGRAVITY_CLI_TOKEN_DIR, ANTIGRAVITY_CLI_TOKEN_FILE,
+  ANTIGRAVITY_CLI_TOKEN_DIR, ANTIGRAVITY_CLI_TOKEN_FILE, ANTIGRAVITY_CLI_TOKEN_FILES, ANTIGRAVITY_CLI_UNIFIED_TOKEN_FILE,
   antigravityCliStoredTokenFromCanonical, canonicalAntigravityCredentialFromCliToken, sanitizeAntigravityCredential,
 } from "./antigravity-auth.js";
 import { stageManagedCodexCredential, type AcpxProviderLifetimeLease } from "./codex-credentials.js";
@@ -35,6 +35,8 @@ export async function stageManagedAntigravityCredential(input: {
   const acpDirectory = join(input.agentHomeDirectory, "antigravity-acp");
   const cliDirectory = join(input.agentHomeDirectory, ANTIGRAVITY_CLI_TOKEN_DIR);
   const cliToken = join(cliDirectory, ANTIGRAVITY_CLI_TOKEN_FILE);
+  const unifiedToken = join(cliDirectory, ANTIGRAVITY_CLI_UNIFIED_TOKEN_FILE);
+  const cliTokens = ANTIGRAVITY_CLI_TOKEN_FILES.map(name => join(cliDirectory, name));
   const legacyToken = join(acpDirectory, "acp_token.json");
   const cliLog = join(input.agentHomeDirectory, "cli.log");
   const refresh = join(acpDirectory, "auth-refresh.json");
@@ -45,15 +47,16 @@ export async function stageManagedAntigravityCredential(input: {
   const lease = await stageManagedCodexCredential({
     agentHomeDirectory: acpDirectory,
     environment: canonical ? { PAPERCLIP_ACPX_CODEX_AUTH_JSON_SECRET: canonical } : { OPENAI_API_KEY: key },
-    additionalCleanupPaths: [cliToken, legacyToken, cliLog],
+    additionalCleanupPaths: [...cliTokens, legacyToken, cliLog],
   });
   try {
-    for (const filename of [cliToken, legacyToken, cliLog, refresh, `${refresh}.tmp`]) await rm(filename, { force: true });
+    // A token another run left behind must never be read as this connection's.
+    for (const filename of [...cliTokens, legacyToken, cliLog, refresh, `${refresh}.tmp`]) await rm(filename, { force: true });
     if (canonical) {
       await writeFile(cliToken, antigravityCliStoredTokenFromCanonical(canonical), { flag: "wx", mode: 0o600 });
     }
   } catch (error) {
-    await rm(cliToken, { force: true });
+    for (const filename of cliTokens) await rm(filename, { force: true });
     await lease.close();
     throw error;
   }
@@ -68,7 +71,12 @@ export async function stageManagedAntigravityCredential(input: {
       if (closed) return Promise.resolve();
       return closing ??= (async () => {
         if (canonical && !tokenProcessed) {
-          const handle = await open(cliToken, constants.O_RDONLY | constants.O_NOFOLLOW);
+          // agy 1.6 saves a refreshed token to its unified file and leaves the staged one unchanged.
+          const source = await lstat(unifiedToken).then(() => unifiedToken, (error: NodeJS.ErrnoException) => {
+            if (error.code === "ENOENT") return cliToken;
+            throw error;
+          });
+          const handle = await open(source, constants.O_RDONLY | constants.O_NOFOLLOW);
           try {
             const stat = await handle.stat();
             if (!stat.isFile() || stat.nlink !== 1 || stat.uid !== process.getuid?.()
@@ -100,7 +108,7 @@ export async function stageManagedAntigravityCredential(input: {
           // reopening the token removed only after this durable handoff.
           tokenProcessed = true;
         }
-        await rm(cliToken, { force: true });
+        for (const filename of cliTokens) await rm(filename, { force: true });
         await rm(legacyToken, { force: true });
         await rm(cliLog, { force: true });
         await rm(join(acpDirectory, "logs"), { recursive: true, force: true });

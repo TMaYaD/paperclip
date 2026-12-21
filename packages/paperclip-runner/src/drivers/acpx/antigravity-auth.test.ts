@@ -147,7 +147,10 @@ reader.on('line', line => {
   if (mode === 'blocked' || mode === 'bad-url' || mode === 'stubborn' || mode === 'retained') return;
   const dirMode = mode === 'agy-0755-dir' ? 0o755 : 0o700;
   fs.mkdirSync(path.join(home, ${JSON.stringify(ANTIGRAVITY_CLI_TOKEN_DIR)}), { mode: dirMode, recursive: true });
-  fs.writeFileSync(path.join(home, ${JSON.stringify(ANTIGRAVITY_CLI_TOKEN_DIR)}, ${JSON.stringify(ANTIGRAVITY_CLI_TOKEN_FILE)}), ${JSON.stringify(JSON.stringify(CLI_TOKEN_DOC))}, { mode: 0o600 });
+  // agy 1.6 saves a new login only to its unified token file.
+  const tokenName = mode === 'unified-login' ? 'antigravity-oauth-token-unified' : ${JSON.stringify(ANTIGRAVITY_CLI_TOKEN_FILE)};
+  fs.writeFileSync(path.join(home, ${JSON.stringify(ANTIGRAVITY_CLI_TOKEN_DIR)}, tokenName), ${JSON.stringify(JSON.stringify(CLI_TOKEN_DOC))}, { mode: 0o600 });
+  if (mode === 'unified-login') fs.writeFileSync(path.join(home, ${JSON.stringify(ANTIGRAVITY_CLI_TOKEN_DIR)}, tokenName + '-session'), '', { mode: 0o600 });
   process.stdout.write('Logged in successfully.\\n');
   process.exit(0);
 });
@@ -258,6 +261,72 @@ rl.on('line', line => {
     expect(setup.close).toHaveBeenCalledOnce();
   }, 15_000);
 
+  it("persists a consumer refresh agy 1.6 saved to its unified token file and removes every token file", async () => {
+    const home = await realpath(await mkdtemp(join(tmpdir(), "paperclip-antigravity-consumer-verify-")));
+    roots.push(home);
+    await mkdir(join(home, "antigravity-acp"), { mode: 0o700 });
+    const token = join(home, "antigravity-acp", "acp_token.json");
+    await writeFile(token, JSON.stringify(CONSUMER_CREDENTIAL), { mode: 0o600 });
+
+    // Fake `agy acp` peer that refreshes the staged CLI token on `session/new` without running any prompt.
+    const peer = join(home, "refresh-peer.cjs");
+    await writeFile(peer, `
+const fs = require('node:fs');
+const path = require('node:path');
+const readline = require('node:readline');
+const home = process.argv[2];
+const rl = readline.createInterface({ input: process.stdin });
+rl.on('line', line => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0', id: msg.id,
+      result: { protocolVersion: 1, agentInfo: { name: 'Antigravity ACP Server', version: ${JSON.stringify(ANTIGRAVITY_RUNTIME_VERSION)} } },
+    }) + '\\n');
+    return;
+  }
+  if (msg.method === 'session/new') {
+    const cliTokenPath = path.join(home, ${JSON.stringify(ANTIGRAVITY_CLI_TOKEN_DIR)}, ${JSON.stringify(ANTIGRAVITY_CLI_TOKEN_FILE)});
+    const staged = JSON.parse(fs.readFileSync(cliTokenPath, 'utf8'));
+    if (staged.token.refresh_token !== 'fixture-cli-refresh-token') process.exit(2);
+    fs.writeFileSync(cliTokenPath + '-unified', JSON.stringify({
+      token: {
+        access_token: 'fixture-refreshed-access-token',
+        token_type: 'Bearer',
+        refresh_token: 'fixture-rotated-consumer-refresh',
+        expiry: '2099-01-01T00:00:00Z',
+      },
+      auth_method: 'consumer',
+    }), { mode: 0o600 });
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'sess-refresh' } }) + '\\n');
+    return;
+  }
+});
+`);
+    setup.verify.mockResolvedValue({ openCommand: async () => ({ spawn: setup.spawn, close: setup.close }) });
+    setup.spawn.mockImplementation((_args, options) => {
+      const child = spawn(process.execPath, [peer, home], { ...options, detached: true });
+      children.push(child);
+      return child;
+    });
+    const fetch = googleUserinfo(true, "fixture-refreshed-access-token");
+    vi.stubGlobal("fetch", fetch);
+
+    const verified = await verifyAntigravityCredential(home);
+    expect(verified.accountEmail).toBe("person@example.test");
+    expect(JSON.parse(verified.credential)).toEqual({
+      ...CONSUMER_CREDENTIAL,
+      refresh_token: "fixture-rotated-consumer-refresh",
+    });
+    expect(JSON.parse(await readFile(token, "utf8")).refresh_token).toBe("fixture-rotated-consumer-refresh");
+    for (const name of [ANTIGRAVITY_CLI_TOKEN_FILE, "antigravity-oauth-token-unified"]) {
+      await expect(access(join(home, ANTIGRAVITY_CLI_TOKEN_DIR, name))).rejects.toMatchObject({ code: "ENOENT" });
+    }
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(setup.close).toHaveBeenCalledOnce();
+  }, 15_000);
+
   it("relays a validated callback URL to agy acp --login, converts the CLI token to canonical acp_token.json, and caches verification", async () => {
     const stateToken = `callback_state_${Date.now()}`;
     const home = await fixture("success", stateToken);
@@ -301,6 +370,24 @@ rl.on('line', line => {
 
     await login.abort();
   }, 15_000);
+
+  it("captures a login agy 1.6 saved to its unified token file, never a token left from another sign-in", async () => {
+    const stateToken = `unified_state_${Date.now()}`;
+    const home = await fixture("unified-login", stateToken);
+    const cliDir = join(home, ANTIGRAVITY_CLI_TOKEN_DIR);
+    await mkdir(cliDir, { recursive: true, mode: 0o700 });
+    await writeFile(join(cliDir, ANTIGRAVITY_CLI_TOKEN_FILE), JSON.stringify({ ...CLI_TOKEN_DOC,
+      token: { ...CLI_TOKEN_DOC.token, refresh_token: "stale-other-account-refresh" } }), { mode: 0o600 });
+    vi.stubGlobal("fetch", googleUserinfo(true));
+    const login = startAntigravityBrowserLogin(home);
+    await vi.waitFor(() => expect(login.submitRedirect).toBeTypeOf("function"), { timeout: 5_000 });
+    await login.submitRedirect!(`4/0unified-code-${Date.now()}`);
+    await vi.waitFor(() => expect(login.outcome).toBe("success"), { timeout: 5_000 });
+    expect(JSON.parse(await readFile(join(home, "antigravity-acp", "acp_token.json"), "utf8"))).toEqual(CONSUMER_CREDENTIAL);
+    for (const name of [ANTIGRAVITY_CLI_TOKEN_FILE, "antigravity-oauth-token-unified", "antigravity-oauth-token-unified-session"]) {
+      await expect(access(join(cliDir, name))).rejects.toMatchObject({ code: "ENOENT" });
+    }
+  });
 
   it("also accepts a raw pasted authorization code on stdin", async () => {
     const stateToken = `rawcode_state_${Date.now()}`;

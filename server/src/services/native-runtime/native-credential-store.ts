@@ -36,6 +36,9 @@ try {
   if (fd !== undefined) fs.closeSync(fd);
 }`;
 
+/** agy 1.6 saves a refreshed or new login here and leaves the staged `antigravity-oauth-token` as it was. */
+const ANTIGRAVITY_UNIFIED_TOKEN = "antigravity-oauth-token-unified";
+
 export function createNativeCredentialStore(input: {
   filename: "auth.json" | "acp_token.json" | "antigravity-oauth-token";
   localHome: string;
@@ -56,14 +59,22 @@ export function createNativeCredentialStore(input: {
   };
   return {
     read: async () => {
+      if (input.filename === "antigravity-oauth-token") {
+        // Read agy's newest copy first; Paperclip stages only the legacy file.
+        try { return await read(ANTIGRAVITY_UNIFIED_TOKEN); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+        return read(input.filename);
+      }
       try { return await read(input.filename); }
       catch (error) {
-        if (input.filename === "antigravity-oauth-token" || (error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
         return read("auth-refresh.json");
       }
     },
     remove: async () => {
-      for (const name of [input.filename, "auth-refresh.json", "auth-refresh.json.tmp"]) {
+      const tokens = input.filename === "antigravity-oauth-token"
+        ? [input.filename, ANTIGRAVITY_UNIFIED_TOKEN, `${ANTIGRAVITY_UNIFIED_TOKEN}-session`] : [input.filename];
+      for (const name of [...tokens, "auth-refresh.json", "auth-refresh.json.tmp"]) {
         await rm(join(input.localHome, name), { force: true });
         if (input.runner && input.remoteHome) {
           const result = await input.runner.execute({ command: "rm", args: ["-f", "--", posix.join(input.remoteHome, name)], bypassSession: true, timeoutMs: 10_000 });

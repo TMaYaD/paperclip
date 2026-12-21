@@ -2,9 +2,9 @@ import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { constants } from "node:fs";
 import { lstat, mkdir, open, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
-  ANTIGRAVITY_CLI_TOKEN_DIR, ANTIGRAVITY_CLI_TOKEN_FILE,
+  ANTIGRAVITY_CLI_TOKEN_DIR, ANTIGRAVITY_CLI_TOKEN_FILE, ANTIGRAVITY_CLI_TOKEN_FILES, ANTIGRAVITY_CLI_TOKEN_READ_ORDER,
   antigravityCliStoredTokenFromCanonical, canonicalAntigravityCredentialFromCliToken, sanitizeAntigravityCredential,
 } from "./antigravity-auth.js";
 import { antigravityNativeDistributionSpec } from "./antigravity-installation.js";
@@ -97,23 +97,24 @@ async function stageCliTokenFromAcpHome(home: string): Promise<{ canonical: stri
     throw new Error(ERROR);
   }
   const cliTokenPath = join(cliDir, ANTIGRAVITY_CLI_TOKEN_FILE);
-  await rm(cliTokenPath, { force: true });
+  // A token another run left behind must never be read back as this account's.
+  for (const name of ANTIGRAVITY_CLI_TOKEN_FILES) await rm(join(cliDir, name), { force: true });
   await writeFile(cliTokenPath, antigravityCliStoredTokenFromCanonical(canonical), { flag: "wx", mode: 0o600 });
   return { canonical, cliTokenPath };
 }
 
-/** Copy back any rotated refresh token from `antigravity-oauth-token` to `acp_token.json`
- * durably before removing the temporary CLI token. Never deletes the CLI token if saving
- * a rotated refresh token fails. */
+/** Copy back any rotated refresh token from agy's token file (its unified file on 1.6+,
+ * else the staged `antigravity-oauth-token`) to `acp_token.json` durably before removing
+ * the temporary CLI tokens. Never deletes them if saving a rotated refresh token fails. */
 async function syncAndCleanCliToken(home: string, staged: { canonical: string; cliTokenPath: string } | null): Promise<void> {
   if (!staged) return;
+  const cliDir = dirname(staged.cliTokenPath);
   let raw: string | null = null;
-  try {
-    raw = await readFile(staged.cliTokenPath, "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
-    throw error;
+  for (const name of ANTIGRAVITY_CLI_TOKEN_READ_ORDER) {
+    try { raw = await readFile(join(cliDir, name), "utf8"); break; }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
   }
+  if (raw === null) return;
   const refreshed = canonicalAntigravityCredentialFromCliToken(raw, staged.canonical).credential;
   if (refreshed !== staged.canonical) {
     const acpDir = join(home, "antigravity-acp");
@@ -128,7 +129,7 @@ async function syncAndCleanCliToken(home: string, staged: { canonical: string; c
       try { await dirHandle.sync(); } finally { await dirHandle.close(); }
     }
   }
-  await rm(staged.cliTokenPath, { force: true });
+  for (const name of ANTIGRAVITY_CLI_TOKEN_FILES) await rm(join(cliDir, name), { force: true });
 }
 
 /** Read-only account catalog discovery through the pinned `agy acp` binary.
