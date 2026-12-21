@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applicableQuotaWindows, quotaModelFilterMatchesWindow, quotaModelMatches, quotaModelsLabel, quotaModelsNote } from "./quota-models.js";
+import { applicableQuotaWindows, quotaExhaustedOnlyForOtherModels, quotaModelFilterMatchesWindow, quotaModelMatches, quotaModelsLabel, quotaModelsNote } from "./quota-models.js";
 import type { QuotaWindow } from "./types/quota.js";
 
 const window = (key: string, usedPercent: number, models?: QuotaWindow["models"]): QuotaWindow =>
@@ -92,5 +92,30 @@ describe("quota model labels", () => {
     expect(quotaModelsNote({ label: "Current week (Opus only)", models: { families: ["opus"] } })).toBeNull();
     expect(quotaModelsNote({ label: "Spark · Weekly limit", models: { names: ["Spark"] } })).toBeNull();
     expect(quotaModelsNote({ label: "Weekly limit" })).toBeNull();
+  });
+});
+
+describe("quotaExhaustedOnlyForOtherModels", () => {
+  const opus = { families: ["opus"] };
+  const sonnet = { id: "claude-sonnet-5-5" };
+
+  it("is true when only another model's window is spent and every window for this model has room", () => {
+    expect(quotaExhaustedOnlyForOtherModels([window("seven_day", 60), window("seven_day", 100, opus), window("five_hour", 20)], sonnet)).toBe(true);
+  });
+
+  it("is false when a window that applies to this model is spent, or nothing is spent", () => {
+    expect(quotaExhaustedOnlyForOtherModels([window("seven_day", 100), window("seven_day", 100, opus)], sonnet)).toBe(false);
+    expect(quotaExhaustedOnlyForOtherModels([window("seven_day", 60), window("seven_day", 100, opus)], { id: "claude-opus-5-5" })).toBe(false);
+    expect(quotaExhaustedOnlyForOtherModels([window("seven_day", 60), window("seven_day", 90, opus)], sonnet)).toBe(false);
+  });
+
+  it("is false when the usage of a window that applies to this model is unknown", () => {
+    const unknown: QuotaWindow = { key: "five_hour", label: "5h", usedPercent: null, resetsAt: null, valueLabel: null };
+    expect(quotaExhaustedOnlyForOtherModels([unknown, window("seven_day", 100, opus)], sonnet)).toBe(false);
+  });
+
+  it("ignores windows that are not usage windows (credits, extra usage)", () => {
+    const credits: QuotaWindow = { key: "credits", label: "Credits", usedPercent: null, resetsAt: null, valueLabel: "$4 remaining" };
+    expect(quotaExhaustedOnlyForOtherModels([credits, window("seven_day", 50), window("seven_day", 100, opus)], sonnet)).toBe(true);
   });
 });

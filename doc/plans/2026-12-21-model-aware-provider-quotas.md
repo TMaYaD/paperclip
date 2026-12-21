@@ -104,7 +104,13 @@ models. The provider failure text names the limit ("Opus limit"). This needs a
    pinned 1.6.1), using the model-aware contract.
 3. Done: Costs and usage panel labels ("Applies to …" under a model window
    whose label does not already name its models).
-4. Model-scoped reactive holds.
+4. Done: model-scoped reactive holds. Limit evidence stays per agent and per
+   credential. A hold is released only when the credential's latest quota
+   reading, taken after the refusal, shows every usage window that applies to
+   the run's configured model with known usage below 100% and some other
+   model's window spent (`quotaExhaustedOnlyForOtherModels`). This needs no
+   per-run model record. No reading, a stale one, an older one, or a spent
+   account window keeps the hold.
 
 ## Decisions (2026-12-21)
 

@@ -69,6 +69,16 @@ export function accountRateLimitedUntil(key: string, now = Date.now()): number {
  * The latest good observation of the account, if any. With `connectionId`
  * only, the newest observation across that connection's grants.
  */
+/** The newest reading of the account behind one connection grant, whatever its connection. */
+export function latestAccountUsageForGrant(grantId: string): ProviderQuotaResult | undefined {
+  let newest: ProviderQuotaResult | undefined;
+  for (const [candidate, entry] of accounts) {
+    if (!candidate.endsWith(`:${grantId}`) || !entry.latest) continue;
+    if (!newest || (entry.latest.observedAt ?? "") > (newest.observedAt ?? "")) newest = entry.latest;
+  }
+  return newest;
+}
+
 export function latestAccountUsage(key: string): ProviderQuotaResult | undefined;
 export function latestAccountUsage(key: { connectionId: string }): ProviderQuotaResult | undefined;
 export function latestAccountUsage(key: string | { connectionId: string }): ProviderQuotaResult | undefined {

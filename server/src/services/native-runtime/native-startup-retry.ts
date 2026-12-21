@@ -15,18 +15,18 @@ const PROVIDER_LIMIT_ERROR_CODES = ["native_provider_usage_limit", "provider_quo
 const NATIVE_PROVIDER_LIMIT_WINDOW_MS = 24 * 60 * 60_000;
 const LIMIT_EVIDENCE_ROWS = 20;
 
-type ProviderLimitEvidence = { resetAt: number; resetReported: boolean; category: string; sourceRunId: string | null; grantId?: string | null };
+type ProviderLimitEvidence = { resetAt: number; resetReported: boolean; category: string; sourceRunId: string | null; observedAt: number; grantId?: string | null };
 
 function limitEvidence(failure: ProviderFailure | null, observedAt: Date, sourceRunId: string | null): ProviderLimitEvidence | null {
   if (!failure || !PROVIDER_LIMIT_CATEGORIES.includes(failure.category)) return null;
   if (isProviderQuotaActionRequired({ resultJson: { providerFailure: failure } }, observedAt)) return null;
   const retryAt = failure.retryAt ? Date.parse(failure.retryAt) : Number.NaN;
-  if (Number.isFinite(retryAt)) return { resetAt: retryAt, resetReported: true, category: failure.category, sourceRunId };
+  if (Number.isFinite(retryAt)) return { resetAt: retryAt, resetReported: true, category: failure.category, sourceRunId, observedAt: observedAt.getTime() };
   // ACP harnesses report the reset only in the provider's own wording.
   const clockReset = parseProviderQuotaClockReset(failure.message, observedAt);
   return clockReset
-    ? { resetAt: clockReset.getTime(), resetReported: true, category: failure.category, sourceRunId }
-    : { resetAt: observedAt.getTime() + PROVIDER_LIMIT_DEFAULT_COOLDOWN_MS, resetReported: false, category: failure.category, sourceRunId };
+    ? { resetAt: clockReset.getTime(), resetReported: true, category: failure.category, sourceRunId, observedAt: observedAt.getTime() }
+    : { resetAt: observedAt.getTime() + PROVIDER_LIMIT_DEFAULT_COOLDOWN_MS, resetReported: false, category: failure.category, sourceRunId, observedAt: observedAt.getTime() };
 }
 
 /**
@@ -141,6 +141,8 @@ export type AgentProviderLimitCooldown = {
   category: string;
   /** The run whose failure recorded the latest reset. */
   sourceRunId: string | null;
+  /** When that failure was reported. */
+  observedAt: Date;
   /** The connection grant the limit was reported on; null for the host's own account. */
   grantId: string | null;
 };
@@ -212,8 +214,8 @@ export async function agentProviderLimitCooldown(db: Db, input: {
     if (recorded === null && PROVIDER_LIMIT_ERROR_CODES.includes(row.errorCode ?? "")) {
       const reset = row.retryNotBefore ? Date.parse(row.retryNotBefore) : Number.NaN;
       recorded = Number.isFinite(reset)
-        ? { resetAt: reset, resetReported: true, category: "quota_exhausted", sourceRunId: row.id }
-        : { resetAt: row.observedAt.getTime() + PROVIDER_LIMIT_DEFAULT_COOLDOWN_MS, resetReported: false, category: "quota_exhausted", sourceRunId: row.id };
+        ? { resetAt: reset, resetReported: true, category: "quota_exhausted", sourceRunId: row.id, observedAt: row.observedAt.getTime() }
+        : { resetAt: row.observedAt.getTime() + PROVIDER_LIMIT_DEFAULT_COOLDOWN_MS, resetReported: false, category: "quota_exhausted", sourceRunId: row.id, observedAt: row.observedAt.getTime() };
     }
     if (recorded) recorded.grantId = recordedGrantId(row.contextSnapshot);
     if (recorded && (!latest || recorded.resetAt > latest.resetAt)) latest = recorded;
@@ -224,6 +226,7 @@ export async function agentProviderLimitCooldown(db: Db, input: {
     resetReported: latest.resetReported,
     category: latest.category,
     sourceRunId: latest.sourceRunId,
+    observedAt: new Date(latest.observedAt),
     grantId: latest.grantId !== undefined ? latest.grantId
       : input.credential.kind === "grants" && input.credential.grantIds.length === 1 ? input.credential.grantIds[0] : null,
   };
