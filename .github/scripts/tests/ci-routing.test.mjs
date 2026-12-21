@@ -410,7 +410,7 @@ for (const [name, vars, github, expected = "ubuntu-latest"] of notifierPlacement
 const reviewJob = readFileSync(new URL("../../workflows/commitperclip-review.yml", import.meta.url), "utf8")
   .split(/^jobs:\n/m)[1];
 const reviewEvent = (pullRequest = {}, sender = ownerRun) => ({
-  event_name: "pull_request_target",
+  event_name: "pull_request",
   event: { pull_request: { user: ownerRun, head: { repo: ownRepository }, ...pullRequest }, sender },
 });
 const reviewPlacementCases = [
@@ -422,7 +422,7 @@ const reviewPlacementCases = [
   ["community sender on an owner PR", shortJobVars, reviewEvent({}, { id: 999 })],
   ["owner PR from a fork", shortJobVars, reviewEvent({ head: { repo: { id: 999 } } })],
   ["deleted fork", shortJobVars, reviewEvent({ head: { repo: {} } })],
-  ["other event", shortJobVars, { ...reviewEvent(), event_name: "pull_request" }],
+  ["other event", shortJobVars, { ...reviewEvent(), event_name: "pull_request_target" }],
   ["different repository ID", shortJobVars, { ...reviewEvent(), repository_id: "999" }],
 ];
 

@@ -1,11 +1,18 @@
 name: commitperclip PR Review
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened]
 
-# Always runs from base branch context — never executes PR code.
-# pull_request_target gives access to secrets for untrusted fork PRs.
+# Always runs from base branch context — never executes PR code. The steps
+# check out the base branch's commit, and the guard below refuses a pull request
+# that changes this workflow, so the reviewed definition and the reviewed code
+# are the only ones that run.
+#
+# This used to be `pull_request_target`. GitHub stopped starting
+# `pull_request_target` runs on 2026-12-03 in this repository and in
+# paperclipai/paperclip, so every run failed at startup and no review ran.
+# `pull_request` starts, and the guard keeps the base branch in control.
 
 permissions:
   pull-requests: write
@@ -17,9 +24,32 @@ jobs:
     # Community PR CI shares the GitHub-hosted queue. A CODEOWNER's own PR is
     # reviewed from the reserved AWS metadata fleet so it never waits there.
     # Same admission as ci-routing.yml; every other PR stays GitHub-hosted.
-    runs-on: ${{ vars.AWS_CI_SHORT_JOBS_ENABLED == 'true' && vars.AWS_CI_ENABLED == 'true' && vars.AWS_CI_ROUTING_USER_IDS_SOURCE != '' && vars.AWS_CI_TRUSTED_USER_IDS == vars.AWS_CI_ROUTING_USER_IDS_SOURCE && github.repository == 'paperclipai/paperclip' && github.repository_id == '1170821064' && github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.id == 1170821064 && contains(vars.AWS_CI_ROUTING_USER_IDS, format('|{0}|', github.event.pull_request.user.id)) && contains(vars.AWS_CI_ROUTING_USER_IDS, format('|{0}|', github.event.sender.id)) && 'runs-on/fleet=paperclip-ci-routing-x64/env=public-ci' || 'ubuntu-latest' }}
+    runs-on: ${{ vars.AWS_CI_SHORT_JOBS_ENABLED == 'true' && vars.AWS_CI_ENABLED == 'true' && vars.AWS_CI_ROUTING_USER_IDS_SOURCE != '' && vars.AWS_CI_TRUSTED_USER_IDS == vars.AWS_CI_ROUTING_USER_IDS_SOURCE && github.repository == 'paperclipai/paperclip' && github.repository_id == '1170821064' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == 1170821064 && contains(vars.AWS_CI_ROUTING_USER_IDS, format('|{0}|', github.event.pull_request.user.id)) && contains(vars.AWS_CI_ROUTING_USER_IDS, format('|{0}|', github.event.sender.id)) && 'runs-on/fleet=paperclip-ci-routing-x64/env=public-ci' || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
+      # The workflow definition comes from the merge commit, so a pull request
+      # could otherwise change the steps that run with this repository's token.
+      # The base branch's copy is the only one this workflow accepts, so a pull
+      # request that changes this file skips the review instead of running it.
+      - name: Skip the review when the pull request changes this workflow
+        id: guard
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          path=".github/workflows/commitperclip-review.yml"
+          gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/$path?ref=$BASE_SHA" > "$RUNNER_TEMP/base-review.yml"
+          gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/$path?ref=$HEAD_SHA" > "$RUNNER_TEMP/head-review.yml"
+          if diff -q "$RUNNER_TEMP/base-review.yml" "$RUNNER_TEMP/head-review.yml"; then
+            exit 0
+          fi
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+          echo "::warning title=Review workflow changed::This pull request changes the review workflow itself, so the quality gates did not run. Review it out of band."
+          gh api -X POST "repos/$REPO/issues/$PR_NUMBER/comments" -f body="The review workflow changed in this pull request, so the commitperclip quality gates did not run. Review this pull request out of band." > /dev/null
+
       - name: Checkout base branch (never PR code)
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
@@ -27,17 +57,20 @@ jobs:
           persist-credentials: false
 
       - name: Dependency Review
+        if: steps.guard.outputs.changed != 'true'
         uses: actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294 # v5.0.0
         with:
           base-ref: ${{ github.event.pull_request.base.sha }}
           head-ref: ${{ github.event.pull_request.head.sha }}
 
       - name: Set up Node
+        if: steps.guard.outputs.changed != 'true'
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: '24'
 
       - name: Generate commitperclip token
+        if: steps.guard.outputs.changed != 'true'
         id: token
         run: |
           TOKEN=$(node .github/scripts/get-bot-token.mjs)
@@ -49,7 +82,7 @@ jobs:
 
       - name: Run quality gates
         id: quality
-        if: github.event.pull_request.user.login != 'dependabot[bot]'
+        if: steps.guard.outputs.changed != 'true' && github.event.pull_request.user.login != 'dependabot[bot]'
         run: node .github/scripts/run-quality-gates.mjs
         continue-on-error: true
         env:
@@ -61,6 +94,7 @@ jobs:
 
       - name: Fail if quality gates failed
         if: >-
+          steps.guard.outputs.changed != 'true' &&
           github.event.pull_request.user.login != 'dependabot[bot]' &&
           steps.quality.outcome == 'failure'
         run: |
