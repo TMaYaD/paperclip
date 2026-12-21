@@ -299,21 +299,52 @@ export interface AntigravityRefusal {
   httpStatus?: number;
   status?: string;
   message: string;
+  /** Google's own retry hint, when the refusal names one; absent leaves the server's default wait. */
+  retryAfterSeconds?: number;
+}
+
+/** The longest retry hint we trust; the runner's structured failure accepts up to a week. */
+const MAX_RETRY_HINT_SECONDS = 7 * 24 * 60 * 60;
+const DURATION_UNITS: Record<string, number> = { ms: 0.001, s: 1, m: 60, h: 3600, d: 86_400 };
+
+function hintSeconds(duration: string): number | undefined {
+  const parts = [...duration.matchAll(/(\d+(?:\.\d+)?)\s*(ms|[smhd])/gi)];
+  if (parts.length === 0) return undefined;
+  const seconds = Math.ceil(parts.reduce((total, [, amount, unit]) => total + Number(amount) * DURATION_UNITS[unit!.toLowerCase()]!, 0));
+  return Number.isFinite(seconds) && seconds <= MAX_RETRY_HINT_SECONDS ? Math.max(1, seconds) : undefined;
+}
+
+/**
+ * Google's quota refusals can name when to retry: "Please retry in 41.2s.",
+ * RetryInfo's "retryDelay": "37s", or "Your quota will reset after 1h23m45s.".
+ * Only the refusal itself is read, never the model's reply before it.
+ */
+function retryHintSeconds(refusal: string): number | undefined {
+  const hint = /retry in\s+((?:\d+(?:\.\d+)?\s*(?:ms|[smhd])\s*)+)/i.exec(refusal)
+    ?? /"retryDelay"\s*:\s*"((?:\d+(?:\.\d+)?(?:ms|[smhd]))+)"/i.exec(refusal)
+    ?? /reset (?:after|in)\s+((?:\d+(?:\.\d+)?\s*(?:ms|[smhd])\s*)+)/i.exec(refusal);
+  return hint ? hintSeconds(hint[1]!) : undefined;
 }
 
 /**
  * The CLI reports some provider refusals as assistant text and then ends the
  * turn normally (seen live with 402 credits and 429 quota). These are failures.
+ * `route` names what Google refused, so an ordinary turn never mentions a swarm.
  */
-export function classifyAntigravityRefusalText(text: string): AntigravityRefusal | null {
+export function classifyAntigravityRefusalText(text: string, route: "swarm" | "turn" = "swarm"): AntigravityRefusal | null {
   const sample = text.slice(0, 4_000);
+  const refused = route === "swarm" ? "Google refused the swarm" : "Google refused this request";
   if (/prepayment credits are depleted|\bError 402\b|\bcode 402\b/i.test(sample)) {
+    // Depleted credits need a billing fix, so no retry hint applies.
     return { kind: "quota_exhausted", httpStatus: 402, status: "RESOURCE_EXHAUSTED",
-      message: "Google refused the swarm: this account has no credits left." };
+      message: `${refused}: this account has no credits left.` };
   }
-  if (/⚠\s*RESOURCE_EXHAUSTED|\bcode 429\b|\bError 429\b/i.test(sample)) {
+  const quota = /⚠\s*RESOURCE_EXHAUSTED|\bcode 429\b|\bError 429\b/i.exec(sample);
+  if (quota) {
+    const retryAfterSeconds = retryHintSeconds(text.slice(quota.index, quota.index + 4_000));
     return { kind: "rate_limit", httpStatus: 429, status: "RESOURCE_EXHAUSTED",
-      message: "Google refused the swarm: this account is out of quota for now. Try again later." };
+      message: `${refused}: this account is out of quota for now. Try again later.`,
+      ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}) };
   }
   if (/⚠.*Authentication required/i.test(sample)) {
     return { kind: "authentication", message: "The Antigravity CLI on this computer is not signed in to Google." };

@@ -169,7 +169,7 @@ rl.on('line', line => {
       return;
     }
     if (scenario === 'quota') {
-      write({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '\\n⚠ RESOURCE_EXHAUSTED (code 429): quota exceeded\\n' } } } });
+      write({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '\\n⚠ RESOURCE_EXHAUSTED (code 429): quota exceeded. Please retry in 41.2s.\\n' } } } });
       write({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn' } });
       return;
     }
@@ -354,6 +354,11 @@ describe("openAntigravityAcpRuntime (unified agy acp 1.5.19 ordinary turns)", ()
     const quotaRes = await quotaTurn.result;
     expect(quotaRes.status).toBe("failed");
     expect(onTerminalSessionFailure).toHaveBeenCalledWith(expect.objectContaining({ category: "limit" }));
+    // An ordinary turn is not a swarm, and Google's retry hint becomes the reset.
+    const reported = onTerminalSessionFailure.mock.calls[0]![0];
+    expect(reported.title).not.toMatch(/swarm/i);
+    expect(reported.provider).toMatchObject({ kind: "rate_limit", httpStatus: 429, retryAfterSeconds: 42 });
+    expect(quotaRes).toMatchObject({ error: { message: expect.not.stringMatching(/swarm/i) } });
     await quotaRt.close({ reason: "test" });
 
     const cancelFx = await makeFixture("cancel");

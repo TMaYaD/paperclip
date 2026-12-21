@@ -523,12 +523,13 @@ export async function openAntigravityAcpRuntime(
       keepUsage(outcome.usage);
       const stopReason = typeof outcome.stopReason === "string" ? outcome.stopReason : "end_turn";
       if (cancelled || stopReason === "cancelled") return { status: "cancelled", stopReason: "cancelled" };
-      const refusal = classifyAntigravityRefusalText(transcript);
+      const refusal = classifyAntigravityRefusalText(transcript, "turn");
       if (refusal) {
         input.onTerminalSessionFailure?.({
           category: refusal.kind === "authentication" ? "access" : "limit",
           title: refusal.message,
-          provider: { kind: refusal.kind, ...(refusal.httpStatus ? { httpStatus: refusal.httpStatus } : {}), ...(refusal.status ? { status: refusal.status } : {}) },
+          provider: { kind: refusal.kind, ...(refusal.httpStatus ? { httpStatus: refusal.httpStatus } : {}), ...(refusal.status ? { status: refusal.status } : {}),
+            ...(refusal.retryAfterSeconds !== undefined ? { retryAfterSeconds: refusal.retryAfterSeconds } : {}) },
         });
         return { status: "failed", error: { code: refusal.kind === "authentication" ? "ANTIGRAVITY_AUTH_REQUIRED" : "ANTIGRAVITY_PROVIDER_REFUSED", message: refusal.message, retryable: false } };
       }
