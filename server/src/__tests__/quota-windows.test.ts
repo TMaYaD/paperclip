@@ -351,12 +351,13 @@ describe("parseClaudeCliUsageText", () => {
         detail: "Resets Mar 18 at 7:59am (America/Chicago)",
       },
       {
-        key: "seven_day_sonnet",
+        key: "seven_day",
         label: "Current week (Sonnet only)",
         usedPercent: 0,
         resetsAt: "2026-03-18T13:59:00.000Z",
         valueLabel: null,
         detail: "Resets Mar 18 at 8:59am (America/Chicago)",
+        models: { families: ["sonnet"] },
       },
       {
         key: "extra_usage",
@@ -627,6 +628,10 @@ describe("fetchClaudeQuota", () => {
     expect(windows[0]!.usedPercent).toBe(23);
     expect(windows[1]!.label).toBe("Current week (Opus only)");
     expect(windows[1]!.usedPercent).toBe(85);
+    // Model weeks share the weekly key and name their models, so the gate applies them to runs on those models.
+    expect(windows.map((window) => [window.key, window.models])).toEqual([
+      ["seven_day", { families: ["sonnet"] }], ["seven_day", { families: ["opus"] }],
+    ]);
   });
 
   it("sets usedPercent to null when utilization is absent", async () => {
@@ -839,20 +844,22 @@ describe("mapCodexRpcQuota", () => {
         detail: null,
       },
       {
-        key: null,
+        key: "five_hour",
         label: "GPT-5.3-Codex-Spark · 5h limit",
         usedPercent: 8,
         resetsAt: null,
         valueLabel: null,
         detail: null,
+        models: { names: ["GPT-5.3-Codex-Spark"] },
       },
       {
-        key: null,
+        key: "seven_day",
         label: "GPT-5.3-Codex-Spark · Weekly limit",
         usedPercent: 20,
         resetsAt: null,
         valueLabel: null,
         detail: null,
+        models: { names: ["GPT-5.3-Codex-Spark"] },
       },
     ]);
   });

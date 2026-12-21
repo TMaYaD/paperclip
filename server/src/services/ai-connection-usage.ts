@@ -6,6 +6,7 @@ import {
   type AiConnectionUsage,
   type AiConnectionUsageLimit,
   type AiConnectionUsageOverage,
+  type QuotaModelSelector,
 } from "@paperclipai/shared";
 import { parseGrokAuthPayload } from "@paperclipai/adapter-grok-local/server";
 
@@ -113,7 +114,7 @@ function requireToken(value: unknown): string {
 
 function codexLimits(body: ObjectValue): AiConnectionUsageLimit[] {
   const limits: AiConnectionUsageLimit[] = [];
-  function add(id: string, label: string, scope: string | null, raw: unknown) {
+  function add(id: string, label: string, scope: string | null, raw: unknown, models?: QuotaModelSelector) {
     const group = object(raw);
     for (const key of ["primary_window", "secondary_window"]) {
       if (!group[key] || typeof group[key] !== "object") continue;
@@ -124,10 +125,11 @@ function codexLimits(body: ObjectValue): AiConnectionUsageLimit[] {
         resetsAt: timestamp(window.reset_at), usedPercent: number(window.used_percent),
         // Admission describes the whole group; utilization belongs to this window.
         allowed: bool(group.allowed), limitReached: number(window.used_percent) == null ? bool(group.limit_reached) : null, unit: "percent",
+        ...(models ? { models } : {}),
       }));
     }
     if (limits.every((entry) => !entry.id.startsWith(`${id}.`)) && (bool(group.limit_reached) != null || bool(group.allowed) != null)) {
-      limits.push(limit({ id, label, scope, allowed: bool(group.allowed), limitReached: bool(group.limit_reached) }));
+      limits.push(limit({ id, label, scope, allowed: bool(group.allowed), limitReached: bool(group.limit_reached), ...(models ? { models } : {}) }));
     }
   }
   add("codex", "Codex", null, body.rate_limit);
@@ -136,7 +138,9 @@ function codexLimits(body: ObjectValue): AiConnectionUsageLimit[] {
     body.additional_rate_limits.forEach((value, index) => {
       const additional = object(value);
       const id = string(additional.metered_feature) ?? `additional_${index}`;
-      add(id, string(additional.limit_name) ?? id, id, additional.rate_limit);
+      const name = string(additional.limit_name);
+      // A named additional limit meters a model ("Spark"); a name that is not a model matches no run.
+      add(id, string(additional.limit_name) ?? id, id, additional.rate_limit, name ? { names: [name] } : undefined);
     });
   }
   return limits;
@@ -182,9 +186,11 @@ async function claude(credential: string, request: typeof fetch): Promise<Observ
   for (const [id, value] of Object.entries(body)) {
     const window = object(value);
     if (id === "extra_usage" || !("utilization" in window || "resets_at" in window)) continue;
+    const family = /^seven_day_(opus|sonnet)$/.exec(id)?.[1];
     limits.push(limit({
       id, label: labels[id] ?? id.replaceAll("_", " "),
       scope: id === "five_hour" || id === "seven_day" ? null : id,
+      ...(family ? { models: { families: [family] } } : {}),
       windowDurationSeconds: id === "five_hour" ? 18000 : id.startsWith("seven_day") ? 604800 : null,
       resetsAt: timestamp(window.resets_at), usedPercent: number(window.utilization), unit: "percent",
     }));
@@ -199,6 +205,7 @@ async function claude(credential: string, request: typeof fetch): Promise<Observ
       const group = string(window.group);
       const model = object(rawScope.model);
       const modelName = string(model.id) ?? string(model.display_name);
+      const modelId = string(model.id), modelLabel = string(model.display_name);
       const surface = string(rawScope.surface) ?? string(object(rawScope.surface).id)
         ?? string(object(rawScope.surface).display_name);
       const knownModel = !surface && modelName?.match(/\b(sonnet|opus)\b/i)?.[1].toLowerCase();
@@ -218,6 +225,10 @@ async function claude(credential: string, request: typeof fetch): Promise<Observ
         scope, windowDurationSeconds: kind === "session" ? 18000 : kind.startsWith("weekly_") ? 604800 : null,
         usedPercent: number(window.percent) ?? previous?.usedPercent,
         resetsAt: timestamp(window.resets_at) ?? previous?.resetsAt ?? null, unit: "percent",
+        // A surface (Claude Code, chat) meters a product, not a model, so it stays out of model gating.
+        ...(modelName && !surface ? { models: {
+          ...(modelId ? { families: [modelId] } : {}), ...(modelLabel ? { names: [modelLabel] } : {}),
+        } } : {}),
         // is_active selects the dashboard's current meter, not admission.
       });
       if (previousIndex < 0) limits.push(entry);

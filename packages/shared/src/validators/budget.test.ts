@@ -71,6 +71,16 @@ describe("upsertBudgetPolicySchema", () => {
     expect(omitted.progressive).toBeUndefined();
   });
 
+  it("accepts a model filter on subscription rules only, trimmed, and rejects unsafe text", () => {
+    const rule = { scopeType: "agent" as const, scopeId, metric: "subscription_percent" as const, provider: "anthropic" as const, windowKind: "provider_week" as const, amount: 60 };
+    expect(upsertBudgetPolicySchema.parse({ ...rule, modelFilter: "  opus " }).modelFilter).toBe("opus");
+    expect(upsertBudgetPolicySchema.parse({ ...rule, modelFilter: "Gemini Hydrogen" }).modelFilter).toBe("Gemini Hydrogen");
+    expect(upsertBudgetPolicySchema.parse(rule).modelFilter).toBeUndefined();
+    expect(upsertBudgetPolicySchema.safeParse({ ...rule, modelFilter: "opus'; drop" }).success).toBe(false);
+    expect(upsertBudgetPolicySchema.safeParse({ ...rule, modelFilter: "x".repeat(121) }).success).toBe(false);
+    expect(upsertBudgetPolicySchema.safeParse({ scopeType: "company", scopeId, amount: 5000, modelFilter: "opus" }).success).toBe(false);
+  });
+
   it("rejects progressive release on money budgets", () => {
     const result = upsertBudgetPolicySchema.safeParse({
       scopeType: "company",

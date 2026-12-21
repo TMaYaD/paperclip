@@ -309,7 +309,7 @@ export async function fetchCodexQuota(
     if (!w) continue;
     const durationMins = typeof w.limit_window_seconds === "number" ? w.limit_window_seconds / 60 : null;
     windows.push({
-      ...codexWindowIdentity(durationMins, true),
+      ...codexWindowIdentity(durationMins, true, null),
       usedPercent: normalizeCodexUsedPercent(w.used_percent),
       resetsAt:
         typeof w.reset_at === "number"
@@ -381,24 +381,30 @@ function unixSecondsToIso(value: number | null | undefined): string | null {
   return Number.isNaN(date.getTime()) ? null : date.toISOString();
 }
 
-/** Only explicit, recognized durations on the account bucket get budget keys. */
-function codexWindowIdentity(durationMins: number | null | undefined, accountLimit: boolean) {
+/**
+ * Only explicit, recognized durations get budget keys. The account bucket is an
+ * account window; a named bucket meters the models its name gives, so it keeps
+ * its length key and names them. A name that is not a model matches no run.
+ */
+function codexWindowIdentity(durationMins: number | null | undefined, accountLimit: boolean, modelName: string | null) {
   const key = durationMins === 300 ? "five_hour" : durationMins === 10_080 ? "seven_day" : null;
   const label = durationMins === 300 ? "5h limit"
     : durationMins === 10_080 ? "Weekly limit"
       : typeof durationMins === "number" && Number.isFinite(durationMins) && durationMins > 0
         ? `${durationMins % 60 === 0 ? `${durationMins / 60}h` : `${durationMins}m`} limit`
         : "Usage limit";
-  return { key: accountLimit ? key : null, label };
+  if (accountLimit) return { key, label };
+  return modelName && key ? { key, label, models: { names: [modelName] } } : { key: null, label };
 }
 
 function buildCodexRpcWindow(
   prefix: string,
   window: CodexRpcWindow | null | undefined,
   accountLimit: boolean,
+  modelName: string | null = null,
 ): QuotaWindow | null {
   if (!window) return null;
-  const identity = codexWindowIdentity(window.windowDurationMins, accountLimit);
+  const identity = codexWindowIdentity(window.windowDurationMins, accountLimit, modelName);
   return {
     key: identity.key,
     label: `${prefix}${identity.label}`,
@@ -406,6 +412,7 @@ function buildCodexRpcWindow(
     resetsAt: unixSecondsToIso(window.resetsAt),
     valueLabel: null,
     detail: null,
+    ...(identity.models ? { models: identity.models } : {}),
   };
 }
 
@@ -445,9 +452,11 @@ export function mapCodexRpcQuota(result: CodexRpcRateLimitsResult, account?: Cod
         : `${limit.limitName ?? limitId} · `;
     // Only the root Codex limit maps onto the stable five_hour / seven_day keys;
     // per-model limits keep a null key so budget gates never read them by mistake.
-    const primary = buildCodexRpcWindow(prefix, limit.primary, accountLimit);
+    // Only an explicit name says which model a bucket meters; a bare id such as codex_review does not.
+    const modelName = accountLimit ? null : limit.limitName?.trim() || null;
+    const primary = buildCodexRpcWindow(prefix, limit.primary, accountLimit, modelName);
     if (primary) windows.push(primary);
-    const secondary = buildCodexRpcWindow(prefix, limit.secondary, accountLimit);
+    const secondary = buildCodexRpcWindow(prefix, limit.secondary, accountLimit, modelName);
     if (secondary) windows.push(secondary);
     if (accountLimit && limit.credits && limit.credits.unlimited !== true) {
       windows.push({

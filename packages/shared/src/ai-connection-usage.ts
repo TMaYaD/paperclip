@@ -1,4 +1,5 @@
 import type { AiAuthMethod, AiProvider } from "./ai-connections.js";
+import type { QuotaModelSelector } from "./quota-models.js";
 
 /** A provider observation, never an estimate from Paperclip's run costs. */
 export interface AiConnectionUsageLimit {
@@ -19,6 +20,8 @@ export interface AiConnectionUsageLimit {
   limitReached: boolean | null;
   /** Only set when the provider reports admission explicitly. */
   allowed: boolean | null;
+  /** The models this limit covers; absent means the account or a non-model scope (see quota-models.ts). */
+  models?: QuotaModelSelector | null;
 }
 
 export interface AiConnectionUsageOverage {

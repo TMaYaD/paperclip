@@ -278,6 +278,54 @@ describe("decideSubscriptionWindowWait", () => {
   });
 });
 
+describe("model-aware windows", () => {
+  const WEEK = "2026-09-18T00:00:00.000Z", OPUS_RESET = "2026-09-17T00:00:00.000Z";
+  const opus = { families: ["opus"] };
+  const weekly = (overrides: Partial<SubscriptionWindowPolicy> = {}) => policy({ id: "policy-week", windowKind: "provider_week", amount: 80, ...overrides });
+  const result = ok([
+    window({ key: "seven_day", usedPercent: 40, resetsAt: WEEK }),
+    window({ key: "seven_day", label: "Opus weekly limit", usedPercent: 95, resetsAt: OPUS_RESET, models: opus }),
+  ]);
+
+  it("holds a run on the flagship model when its own weekly window is at the limit, and names that window", () => {
+    const wait = decideSubscriptionWindowWait({ policies: [weekly()], result, provider: "anthropic", model: { id: "claude-opus-5-5" }, now: NOW });
+    expect(wait).toMatchObject({ policyId: "policy-week", usedPercent: 95, resetsAt: OPUS_RESET });
+    expect(wait?.reason).toContain("Opus weekly limit");
+  });
+
+  it("lets a run on another model through, and a run with an unknown model uses only the account window", () => {
+    expect(decideSubscriptionWindowWait({ policies: [weekly()], result, provider: "anthropic", model: { id: "claude-sonnet-5-5" }, now: NOW })).toBeNull();
+    expect(decideSubscriptionWindowWait({ policies: [weekly()], result, provider: "anthropic", now: NOW })).toBeNull();
+  });
+
+  it("holds on the tightest window: the account window still holds a flagship run", () => {
+    const tight = ok([window({ key: "seven_day", usedPercent: 90, resetsAt: WEEK }), window({ key: "seven_day", usedPercent: 10, resetsAt: OPUS_RESET, models: opus })]);
+    expect(decideSubscriptionWindowWait({ policies: [weekly()], result: tight, provider: "anthropic", model: { id: "claude-opus-5-5" }, now: NOW }))
+      .toMatchObject({ usedPercent: 90, resetsAt: WEEK });
+  });
+
+  it("does not hold a run when the provider reports only model windows and none covers the run's model", () => {
+    const google = ok([window({ key: "five_hour", usedPercent: 100, resetsAt: "2026-09-13T14:00:00.000Z", models: { names: ["Gemini Hydrogen"] } })]);
+    expect(decideSubscriptionWindowWait({ policies: [policy()], result: google, provider: "google", model: { id: "gemini-3.8-flash-low" }, now: NOW })).toBeNull();
+    expect(decideSubscriptionWindowWait({ policies: [policy()], result: google, provider: "google", model: { id: "gemini-4-hydrogen-high", label: "Gemini 4 Hydrogen (High)" }, now: NOW }))
+      .toMatchObject({ usedPercent: 100 });
+  });
+
+  it("applies a model rule only to runs on matching models", () => {
+    const rule = weekly({ amount: 60, modelFilter: "opus" });
+    const below = ok([window({ key: "seven_day", usedPercent: 70, resetsAt: WEEK })]);
+    expect(decideSubscriptionWindowWait({ policies: [rule], result: below, provider: "anthropic", model: { id: "claude-opus-5-5" }, now: NOW }))
+      .toMatchObject({ usedPercent: 70 });
+    expect(decideSubscriptionWindowWait({ policies: [rule], result: below, provider: "anthropic", model: { id: "claude-sonnet-5-5" }, now: NOW })).toBeNull();
+    expect(decideSubscriptionWindowWait({ policies: [rule], result: below, provider: "anthropic", now: NOW })).toBeNull();
+  });
+
+  it("observes a model rule against the tightest of the account window and its model's window", () => {
+    expect(observeSubscriptionWindow(result, "provider_week", "opus")).toMatchObject({ usedPercent: 95, resetsAt: OPUS_RESET });
+    expect(observeSubscriptionWindow(result, "provider_week")).toMatchObject({ usedPercent: 40, resetsAt: WEEK });
+  });
+});
+
 describe("progressive release", () => {
   // NOW is 12:00; a session resetting at 14:00 started at 09:00, so 3 of its
   // 5 hours (60%) have elapsed.

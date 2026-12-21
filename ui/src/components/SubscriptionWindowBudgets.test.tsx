@@ -53,15 +53,34 @@ describe("provider budget rule table", () => {
     const { onSave } = await render([]);
     await act(async () => button("Add rule").click());
     await act(async () => document.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
-    expect(onSave).toHaveBeenCalledWith({ connectionFilter: "local:openai", windowKind: "provider_week", amount: 100, progressive: true, pacePercent: 20 }, undefined);
+    expect(onSave).toHaveBeenCalledWith({ connectionFilter: "local:openai", windowKind: "provider_week", amount: 100, progressive: true, pacePercent: 20, modelFilter: null }, undefined);
   });
   it("adds a cap alongside an existing pace on the same provider window", async () => {
     const { onSave } = await render();
     await act(async () => button("Add rule").click());
     expect(document.querySelector("label[for=budget-rule-limit]")?.textContent).toBe("Usage cap (%)");
     await act(async () => document.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
-    expect(onSave).toHaveBeenCalledWith({ connectionFilter: "local:openai", windowKind: "provider_week", amount: 100, progressive: false, pacePercent: null }, undefined);
+    expect(onSave).toHaveBeenCalledWith({ connectionFilter: "local:openai", windowKind: "provider_week", amount: 100, progressive: false, pacePercent: null, modelFilter: null }, undefined);
   });
+  it("limits a rule to a model beside the all-models rule of the same window, and labels its row", async () => {
+    const { onSave } = await render([base, { ...base, policyId: "openai-week-cap", progressive: false }]);
+    await act(async () => button("Add rule").click());
+    const models = document.querySelector<HTMLInputElement>("#budget-rule-models")!;
+    expect(models.placeholder).toBe("All models");
+    const window = document.querySelector<HTMLSelectElement>("#budget-rule-window")!;
+    await act(async () => { window.value = "provider_week"; window.dispatchEvent(new Event("change", { bubbles: true })); });
+    // The weekly pace for all models already exists, so the same rule for all models is a duplicate.
+    expect(button("Save rule").disabled).toBe(true);
+    const valueSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    await act(async () => { valueSetter.call(models, " spark "); models.dispatchEvent(new Event("input", { bubbles: true })); });
+    // Limited to a model it is a separate rule.
+    expect(button("Save rule").disabled).toBe(false);
+    await act(async () => document.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+    expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ connectionFilter: "local:openai", windowKind: "provider_week", modelFilter: "spark" }), undefined);
+    await render([{ ...base, modelFilter: "spark" }]);
+    expect(container.textContent).toContain("Weekly (7 days) · spark");
+  });
+
   it("preserves the precise migrated pace when its rounded input is unchanged", async () => {
     const { onSave } = await render([{ ...base, pacePercent: 100 / 7 }]);
     await act(async () => button("Edit").click());

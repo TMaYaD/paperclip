@@ -17,6 +17,8 @@ export type SubscriptionRuleInput = {
   amount: number;
   progressive: boolean;
   pacePercent?: number | null;
+  /** A model name the rule is limited to ("opus"); null covers every model. */
+  modelFilter?: string | null;
 };
 
 const ruleName = (rule: Pick<BudgetPolicySummary, "connectionFilter" | "connectionName"> | null | undefined) =>
@@ -54,10 +56,12 @@ export function SubscriptionWindowBudgets({ policies, connections = [], onSave, 
   const [windowKind, setWindowKind] = useState<SubscriptionBudgetWindowKind>("provider_week");
   const [amount, setAmount] = useState("100");
   const [progressive, setProgressive] = useState(true);
+  const [modelFilter, setModelFilter] = useState("");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const editingId = editing && editing !== "new" ? editing.policyId : undefined;
-  const duplicate = rows.some((row) => row.policyId !== editingId && row.connectionFilter === connectionFilter && row.windowKind === windowKind && Boolean(row.progressive) === progressive);
+  const duplicate = rows.some((row) => row.policyId !== editingId && row.connectionFilter === connectionFilter && row.windowKind === windowKind
+    && Boolean(row.progressive) === progressive && (row.modelFilter ?? "").trim().toLowerCase() === modelFilter.trim().toLowerCase());
   const validAmount = amount.trim() !== "" && Number.isFinite(Number(amount)) && Number(amount) > 0
     && (progressive || (Number.isInteger(Number(amount)) && Number(amount) <= 100));
   // Keep an existing precise rate when its rounded display value is unchanged.
@@ -67,12 +71,13 @@ export function SubscriptionWindowBudgets({ policies, connections = [], onSave, 
   function openEditor(rule: BudgetPolicySummary | "new") {
     const windows = ["provider_week", "provider_session", "provider_day", "provider_month"] as const;
     const available = options.flatMap((option) => windows.flatMap((w) => [true, false].map((kind) => ({ connectionFilter: option.value, windowKind: w, progressive: kind }))))
-      .find((candidate) => !rows.some((row) => row.connectionFilter === candidate.connectionFilter && row.windowKind === candidate.windowKind && Boolean(row.progressive) === candidate.progressive));
+      .find((candidate) => !rows.some((row) => !row.modelFilter && row.connectionFilter === candidate.connectionFilter && row.windowKind === candidate.windowKind && Boolean(row.progressive) === candidate.progressive));
     setConnectionFilter(rule === "new" ? available?.connectionFilter ?? options[0]?.value ?? "" : rule.connectionFilter ?? "");
     setWindowKind(rule === "new" ? available?.windowKind ?? "provider_week" : rule.windowKind as SubscriptionBudgetWindowKind);
     const isPace = rule === "new" ? available?.progressive ?? true : rule.progressive === true;
     setAmount(rule === "new" ? (isPace ? "20" : "100") : isPace ? rateText(paceValue(rule) || 20) : String(savedAmount(rule) || 100));
     setProgressive(isPace);
+    setModelFilter(rule === "new" ? "" : rule.modelFilter ?? "");
     setError(null);
     setEditing(rule);
   }
@@ -82,7 +87,8 @@ export function SubscriptionWindowBudgets({ policies, connections = [], onSave, 
     setPending(true);
     setError(null);
     try {
-      await onSave({ connectionFilter, windowKind, amount: progressive ? 100 : Number(amount), progressive, pacePercent: progressive ? selectedPace : null }, editingId);
+      await onSave({ connectionFilter, windowKind, amount: progressive ? 100 : Number(amount), progressive, pacePercent: progressive ? selectedPace : null,
+        modelFilter: modelFilter.trim() || null }, editingId);
       setEditing(null);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not save the rule. Try again.");
@@ -141,7 +147,7 @@ export function SubscriptionWindowBudgets({ policies, connections = [], onSave, 
             return <div role="row" key={rule.policyId} className="grid grid-cols-1 items-center gap-5 bg-card px-5 py-5 lg:grid-cols-12 lg:gap-6">
               <div role="cell" className="space-y-1 lg:col-span-2">
                 <div className="text-lg font-semibold tracking-tight">{ruleName(rule)}</div>
-                <div className="text-sm text-muted-foreground">{windowName(rule.windowKind)}</div>
+                <div className="text-sm text-muted-foreground">{windowName(rule.windowKind)}{rule.modelFilter ? ` · ${rule.modelFilter}` : ""}</div>
                 <div className="pt-1 text-xs font-medium">{rule.progressive ? "Pace · progressive" : "Cap · fixed"}</div>
               </div>
               <div role="cell" className="space-y-4 lg:col-span-6">
@@ -187,6 +193,7 @@ export function SubscriptionWindowBudgets({ policies, connections = [], onSave, 
           <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); void save(); }}>
             <div className="space-y-2"><Label htmlFor="budget-rule-connection">Connection</Label><select id="budget-rule-connection" className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm" value={connectionFilter} disabled={pending || Boolean(editingId)} onChange={(event) => setConnectionFilter(event.target.value)}>{editing && editing !== "new" && !options.some((option) => option.value === connectionFilter) ? <option value={connectionFilter}>{ruleName(editing)}</option> : null}{options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></div>
             <div className="space-y-2"><Label htmlFor="budget-rule-window">Window</Label><select id="budget-rule-window" className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm" value={windowKind} disabled={pending} onChange={(event) => setWindowKind(event.target.value as SubscriptionBudgetWindowKind)}>{SUBSCRIPTION_BUDGET_WINDOW_KINDS.map((kind) => <option key={kind} value={kind}>{WINDOW_NAMES[kind]}</option>)}</select></div>
+            <div className="space-y-2"><Label htmlFor="budget-rule-models">Models</Label><Input id="budget-rule-models" placeholder="All models" maxLength={120} value={modelFilter} disabled={pending} onChange={(event) => setModelFilter(event.target.value)} /><p className="text-xs text-muted-foreground">Leave empty to apply this rule to every model. Enter a model name, such as opus, to limit it to runs on that model and check it against that model's own limit.</p></div>
             <div className="space-y-2"><Label htmlFor="budget-rule-kind">Kind</Label><select id="budget-rule-kind" className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm" value={progressive ? "progressive" : "fixed"} disabled={pending} onChange={(event) => { const next = event.target.value === "progressive"; setProgressive(next); setAmount(next ? "20" : "100"); }}><option value="progressive">Pace (progressive release)</option><option value="fixed">Cap (fixed limit)</option></select></div>
             <div className="space-y-2"><Label htmlFor="budget-rule-limit">{progressive ? `Pace (% per ${paceUnit(windowKind).unit})` : "Usage cap (%)"}</Label><Input id="budget-rule-limit" type="number" min={progressive ? undefined : 1} max={progressive ? undefined : 100} step={progressive ? "any" : 1} value={amount} disabled={pending} onChange={(event) => setAmount(event.target.value)} /><p className="text-xs text-muted-foreground">{progressive && validAmount ? selectedPace * unitsPerWindow(windowKind) < 100 ? `Releases ${percent(selectedPace * unitsPerWindow(windowKind))} over the full window. Add a cap rule to set a separate maximum.` : `Full quota released after ${Number((100 / selectedPace).toFixed(2))} ${paceUnit(windowKind).unit}s. Add a cap rule to stop below 100%.` : progressive ? "Enter a positive release rate. Rates can release the full quota before reset." : "Enter a whole percentage from 1 to 100. This cap applies together with any pace rule."}</p></div>
             {(error || duplicate) && <p role="alert" className="text-sm text-destructive">{error ?? "A rule of this kind already exists for this connection and window. Edit that rule instead."}</p>}

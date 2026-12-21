@@ -17,6 +17,8 @@ export const upsertBudgetPolicySchema = z.object({
   provider: z.enum(SUBSCRIPTION_BUDGET_PROVIDERS).nullable().optional(),
   /** AI connection id or `local:<provider>`; required on new subscription rules (see `provider`). */
   connectionFilter: connectionBudgetKeySchema.nullable().optional(),
+  /** Subscription rules only: a model name the rule is limited to; "" or null covers every model. */
+  modelFilter: z.string().trim().max(120).regex(/^[\p{L}\p{N} ._-]*$/u, "Use letters, numbers, spaces, dots, dashes and underscores").nullable().optional(),
   windowKind: z.enum(BUDGET_WINDOW_KINDS).optional().default("calendar_month_utc"),
   // Omitted fields keep the stored value on an existing policy.
   amount: z.number().int().nonnegative().max(2_147_483_647).optional(),
@@ -30,6 +32,9 @@ export const upsertBudgetPolicySchema = z.object({
   isActive: z.boolean().optional(),
 }).superRefine((value, ctx) => {
   const subscriptionWindow = isSubscriptionBudgetWindowKind(value.windowKind);
+  if (value.modelFilter && value.metric !== "subscription_percent") {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Only subscription rules can be limited to a model", path: ["modelFilter"] });
+  }
   if (value.metric === "subscription_percent") {
     // Older clients name only the provider; that rule reads the provider's local credentials.
     if (!value.provider && !value.connectionFilter) {
