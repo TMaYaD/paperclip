@@ -74,6 +74,22 @@ test("working tree comparison includes commits, staging, deletion, rename and un
   assert.throws(() => comparison(f.root, "missing-ref"), /Cannot resolve a base/);
 });
 
+test("the default comparison base follows the repository's default branch", t => {
+  const f = fixture(t);
+  // A repository whose default branch is `main` must compare against `main`,
+  // not against another branch's `master`.
+  f.git("checkout", "-q", "-b", "trunk");
+  f.git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-q", "--allow-empty", "-m", "trunk branch");
+  const trunk = f.git("rev-parse", "HEAD");
+  f.git("checkout", "-q", "-b", "legacy", f.base);
+  f.git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-q", "--allow-empty", "-m", "legacy branch");
+  f.git("update-ref", "refs/remotes/origin/main", trunk);
+  f.git("update-ref", "refs/remotes/origin/master", f.git("rev-parse", "HEAD"));
+  f.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+  f.git("checkout", "-q", "trunk");
+  assert.equal(comparison(f.root).base, trunk);
+});
+
 test("dependency installation, ignored dotenv and child environment enter the cache fingerprint", t => {
   const f = fixture(t), before = snapshot(f.root, f.env).hash;
   f.write(".env", "FEATURE=true\n");
