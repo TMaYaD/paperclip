@@ -63,7 +63,8 @@ export function clearGitBuildSources(source: string): void {
 /**
  * Serialize per-repo builds even for direct installGitPayload callers. A dirty
  * generation is never reused: an orphaned build can still hold its old cwd after
- * the installer dies. Give recovery a different absolute path instead.
+ * the installer dies. Give recovery a different absolute path instead. The
+ * cargo target dir is the exception: it is shared across generations.
  */
 export async function withGitBuildWorkspace<T>(
   repo: string,
@@ -79,7 +80,8 @@ export async function withGitBuildWorkspace<T>(
     const statePath = path.join(root, "state.json");
     const previous = readState(statePath);
     const runtime = `${process.platform}/${process.arch}/${process.versions.modules}/${process.versions.node}`;
-    const reuse = process.env.PAPERCLIP_GIT_INSTALL_CLEAN !== "1"
+    const forceClean = process.env.PAPERCLIP_GIT_INSTALL_CLEAN === "1";
+    const reuse = !forceClean
       && previous?.clean === true && previous.repo === repo.toLowerCase() && previous.runtime === runtime
       && fs.existsSync(path.join(root, previous.generation, "source"));
     const state: BuildState = {
@@ -90,10 +92,13 @@ export async function withGitBuildWorkspace<T>(
     privateDirectory(generation);
     const source = path.join(generation, "source");
     privateDirectory(source);
-    // Compiled Rust crates live beside the source, not in it: clearing the
-    // source for each build must not discard them. They share the
-    // generation's lifetime, so a dirty generation never reuses them either.
-    const cargoTargetDir = path.join(generation, "cargo-target");
+    // Compiled Rust crates live at the repo root, outside every generation, so
+    // an interrupted build (gitmon stops a deploy on each push) keeps them.
+    // Unlike source/, the target dir is safe to share with a possible orphaned
+    // writer: cargo takes its own lock on it and records a unit's fingerprint
+    // only after the unit is complete.
+    const cargoTargetDir = path.join(root, "cargo-target");
+    if (forceClean) fs.rmSync(cargoTargetDir, { recursive: true, force: true });
     privateDirectory(cargoTargetDir);
     // Commit dirty state BEFORE touching any reusable files.
     writeState(statePath, state);

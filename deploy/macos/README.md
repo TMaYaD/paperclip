@@ -127,7 +127,15 @@ new directory, so an orphaned compiler cannot write into that attempt. Dirty
 a successful build, while holding the build lock, the installer removes other
 generations with a directory mtime older than 24 hours. It keeps the current
 generation and recent failures. A forced clean build
-replaces a previously successful workspace. Runtime/architecture changes also
+replaces a previously successful workspace.
+
+The native runner's compiled crates live in `cargo-target/` at the repository
+build folder, outside every generation, and builds run with `CARGO_TARGET_DIR`
+pointing there. A failed or interrupted build keeps them, so a deploy that gitmon
+stops on a new push does not make the next attempt recompile the runner from
+scratch. Cargo locks that directory itself and records a unit only once it is
+complete, so a possible orphaned compiler cannot corrupt it. A forced clean build
+also empties it. Runtime/architecture changes also
 start a fresh workspace. Published npm installs are unaffected.
 
 Keep pnpm store settings stable across builds. If you customize `store-dir`, use
