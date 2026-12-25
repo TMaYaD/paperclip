@@ -101,7 +101,7 @@ export function CompanyResourceLimits() {
         when a slot frees. To make runs use a resource, add its key under Resources in an agent's run policy.
       </p>
 
-      {limits.isError && <p role="alert" className="text-sm text-destructive">Resource limits did not load. Reload the page to try again.</p>}
+      {limits.error && !limits.data && <p role="alert" className="text-sm text-destructive">Resource limits did not load. Reload the page to try again.</p>}
       <div role="table" aria-label="Resource limits" className="divide-y divide-border rounded-md border border-border">
         {rows.map((resource) => (
           <div role="row" key={resource.id} className="space-y-3 px-5 py-4">
@@ -235,7 +235,7 @@ function ResourceQueuePanel({ companyId, resourceKey, onChanged }: { companyId: 
     onSettled: async () => { await queryClient.invalidateQueries({ queryKey }); await onChanged(); },
   });
   if (queue.isLoading) return <p className="text-xs text-muted-foreground">Loading queue…</p>;
-  if (queue.isError || !queue.data) return <p role="alert" className="text-sm text-destructive">The queue did not load. Close and open it to try again.</p>;
+  if (!queue.data) return <p role="alert" className="text-sm text-destructive">The queue did not load. Close and open it to try again.</p>;
   const { holders, waiting } = queue.data;
   const move = (index: number, offset: number) => {
     const runIds = waiting.map(entry => entry.runId);
@@ -278,7 +278,7 @@ function ResourceQueuePanel({ companyId, resourceKey, onChanged }: { companyId: 
         {waiting.length === 0 ? <p className="py-2 text-sm text-muted-foreground">No run is waiting.</p>
           : <ul className="divide-y divide-border">{waiting.map((entry, index) => entryRow(entry, index))}</ul>}
       </div>
-      {reorder.isError && <p role="alert" className="text-sm text-destructive">The order was not saved. Try again.</p>}
+      {reorder.error && <p role="alert" className="text-sm text-destructive">The order was not saved. Try again.</p>}
     </div>
   );
 }
