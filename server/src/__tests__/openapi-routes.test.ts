@@ -64,6 +64,7 @@ const apiPrefixes: Record<string, string> = {
   "muse-qualification.ts": "/api",
   "grok-bot.ts": "/api",
   "decision-queues.ts": "/api",
+  "resource-limits.ts": "/api",
   "decisions.ts": "/api",
   "decision-training.ts": "/api",
   "environments.ts": "/api",
