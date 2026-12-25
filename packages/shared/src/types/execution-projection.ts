@@ -43,6 +43,18 @@ export interface ExecutionAgentQueue {
   queuedCount: number;
 }
 
+/** Where a queued run waits for a slot of a company resource limit. */
+export interface ExecutionResourceQueue {
+  resourceKey: string;
+  resourceName: string;
+  slots: number;
+  /** Runs holding a slot now. */
+  heldCount: number;
+  /** 1-based place among the runs waiting for the resource. */
+  position: number;
+  waitingCount: number;
+}
+
 /** Presentation of existing execution records, not a second task status machine. */
 export interface ExecutionProjection {
   /** The board can Stop this run now: any queued or running run, or a failed native run whose retry is still pending. */
@@ -72,6 +84,8 @@ export interface ExecutionProjection {
   successorRunId: string | null;
   /** Set when phase is "queued" because the agent's concurrency limit is full (cause "agent_at_capacity"). */
   agentQueue?: ExecutionAgentQueue | null;
+  /** Set when phase is "queued" because a resource limit has no free slot (cause "resource_at_capacity"). */
+  resourceQueue?: ExecutionResourceQueue | null;
 }
 
 /** These incidents require an explicit reconciliation, never a generic Retry. */

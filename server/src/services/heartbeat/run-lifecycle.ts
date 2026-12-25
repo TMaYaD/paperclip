@@ -4,7 +4,8 @@ import { settleReattachRun } from "./run-admission.js";
 import { readNativeStartupCleanup } from "../native-runtime/native-startup-cleanup.js";
 import { isContextCompactionRun } from "../context-compaction.js";
 import { notifyStrandedAgentStatus } from "../live-run-recovery-notifications.js";
-import { notifyRunDispatch } from "../run-dispatch-notifications.js";
+import { notifyQueuedRunDispatch, notifyRunDispatch } from "../run-dispatch-notifications.js";
+import { runHoldsResourceSlot } from "../../modules/resource-limits/index.js";
 import { wakeWorkspaceBusyWaitersInTx } from "../../modules/run-dispatch/index.js";
 import { preserveAcceptedRunUsageProjectionSql } from "../usage-receipts.js";
 import { notifyNativeEnvironmentSettlement } from "../native-environment-settlement-notifications.js";
@@ -1149,6 +1150,9 @@ export function createHeartbeatLifecycle(db: Db, dependencies: HeartbeatLifecycl
         issueId: previous.nativeIssueId ?? previous.issueId ?? readNonEmptyString(parseObject(previous.contextSnapshot).issueId) ?? undefined } : undefined);
       if (previous) await notifyChatRunMilestones(tx, { companyId: previous.companyId, runId: previous.id,
         issueId: previous.nativeIssueId ?? previous.issueId ?? readNonEmptyString(parseObject(previous.contextSnapshot).issueId) ?? undefined });
+      // A running run may hold resource slots that queued runs of any agent wait for.
+      if (previous?.status === "running" && isHeartbeatRunTerminalStatus(status) && await runHoldsResourceSlot(tx, previous.id))
+        await notifyQueuedRunDispatch(tx, { companyId: previous.companyId });
       // A running run may hold a shared workspace that parked retries wait for.
       if (previous?.status === "running" && isHeartbeatRunTerminalStatus(status))
         await wakeWorkspaceBusyWaitersInTx(tx, { companyId: previous.companyId, runId: previous.id,

@@ -65,6 +65,10 @@ admission's complete project set for later retained-session resolution.
 Execution claims still belong to `services/heartbeat/queue.ts` and native
 review dispatch. See [execution admission accounting](#execution-admission-accounting).
 
+The resource-limits module owns named company resources with a fixed number of
+slots, the queue of runs that wait for one, and the gate that every run claim
+calls in its own transaction. See [resource limits](../../../doc/resource-limits.md).
+
 ## Execution admission accounting
 
 The execution-admission module (`server/src/modules/execution-admission/`) owns

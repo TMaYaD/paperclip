@@ -1,5 +1,5 @@
 import { and, asc, eq, gte, inArray, notInArray, sql } from "drizzle-orm";
-import { agents, companies, heartbeatRuns, type Db } from "@paperclipai/db";
+import { agents, companies, heartbeatRuns, resourceLimits, resourceSlotClaims, type Db } from "@paperclipai/db";
 import { instanceSettingsService, isTruthyRuntimeEnvValue, resolveWorktreeRunExecutionActivation } from "./instance-settings.js";
 import { maxConcurrentRunsSql } from "./heartbeat/timer-policy.js";
 
@@ -54,6 +54,13 @@ export function undispatchedQueuedRunPageQuery(db: Db, companyId: string | undef
         where task_live.company_id = ${heartbeatRuns.companyId}
           and task_live.context_snapshot->>'issueId' = coalesce(${heartbeatRuns.issueId}::text, ${heartbeatRuns.contextSnapshot}->>'issueId')
           and task_live.status in ('running', 'scheduled_retry'))`,
+      // A run waiting for a resource with no free slot is not stuck: the slot's release dispatches it.
+      sql`not exists (select 1 from ${resourceSlotClaims} waiting
+        join ${resourceLimits} on ${resourceLimits.id} = waiting.resource_id
+        where waiting.run_id = ${heartbeatRuns.id} and waiting.state = 'waiting' and ${resourceLimits.archivedAt} is null
+          and ${resourceLimits.slots} <= (select count(*) from ${resourceSlotClaims} held
+            join ${heartbeatRuns} holder on holder.id = held.run_id
+            where held.resource_id = waiting.resource_id and held.state = 'held' and holder.status = 'running'))`,
     ))
     .orderBy(asc(heartbeatRuns.createdAt), asc(heartbeatRuns.id))
     .limit(limit);

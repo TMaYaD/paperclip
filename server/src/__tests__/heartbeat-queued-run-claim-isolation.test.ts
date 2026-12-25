@@ -14,6 +14,8 @@ import {
   issueComments,
   issues,
   issueThreadInteractions,
+  resourceLimits,
+  resourceSlotClaims,
 } from "@paperclipai/db";
 import {
   getEmbeddedPostgresTestSupport,
@@ -21,6 +23,7 @@ import {
 } from "./helpers/embedded-postgres.js";
 import { heartbeatService } from "../services/heartbeat.ts";
 import { runningProcesses } from "../adapters/index.ts";
+import { executionProjectionForRun } from "../services/execution-projection.ts";
 
 const mockAdapterExecute = vi.hoisted(() =>
   vi.fn(async () => ({
@@ -571,4 +574,54 @@ describeEmbeddedPostgres("heartbeat queued-run claim isolation", () => {
     expect(await runStatus(delivered!.runId!)).toMatchObject({ status: "succeeded", errorCode: null });
     expect(mockAdapterExecute).toHaveBeenCalledOnce();
   });
+
+  it("starts one run per resource slot and starts the waiting run of another agent when the slot frees", async () => {
+    const { companyId, agentId: firstAgentId } = await insertAgent();
+    const secondAgentId = randomUUID();
+    await db.insert(agents).values({ id: secondAgentId, companyId, name: "Second Builder Agent", role: "engineer", status: "idle",
+      adapterType: "codex_local", adapterConfig: {}, permissions: {},
+      runtimeConfig: { resources: ["builder"], heartbeat: { enabled: true, intervalSec: 60, wakeOnDemand: true, maxConcurrentRuns: 1 } } });
+    await db.update(agents).set({ runtimeConfig: { resources: ["builder"],
+      heartbeat: { enabled: true, intervalSec: 60, wakeOnDemand: true, maxConcurrentRuns: 1 } } }).where(sql`${agents.id} = ${firstAgentId}`);
+    await db.insert(resourceLimits).values({ companyId, key: "builder", name: "Build machine", slots: 1 });
+    const runIds = [(await insertClaimableRun(companyId, firstAgentId)).runId, (await insertClaimableRun(companyId, secondAgentId)).runId];
+
+    let finishHolder!: () => void;
+    const holderFinished = new Promise<void>((resolve) => { finishHolder = resolve; });
+    const result = await mockAdapterExecute();
+    mockAdapterExecute.mockClear();
+    mockAdapterExecute.mockImplementationOnce(async () => { await holderFinished; return result; });
+
+    let waitingRunId = "";
+    let holdingRunId = "";
+    try {
+      await heartbeat.resumeQueuedRuns();
+      await vi.waitFor(() => expect(mockAdapterExecute).toHaveBeenCalledOnce(), { timeout: 60_000, interval: 100 });
+      const statuses = await Promise.all(runIds.map(runStatus));
+      expect(statuses.map(row => row?.status).sort()).toEqual(["queued", "running"]);
+      waitingRunId = runIds[statuses.findIndex(row => row?.status === "queued")]!;
+      holdingRunId = runIds.find(id => id !== waitingRunId)!;
+      expect(await db.select({ runId: resourceSlotClaims.runId, state: resourceSlotClaims.state }).from(resourceSlotClaims))
+        .toEqual(expect.arrayContaining([{ runId: holdingRunId, state: "held" }, { runId: waitingRunId, state: "waiting" }]));
+      expect(await executionProjectionForRun(db, companyId, waitingRunId)).toMatchObject({
+        phase: "queued", cause: "resource_at_capacity", label: "Waiting for Build machine",
+        resourceQueue: { resourceKey: "builder", slots: 1, heldCount: 1, position: 1, waitingCount: 1 },
+      });
+
+      // A second pass while the slot is taken changes nothing: the waiter is refused again, not started and not cancelled.
+      await heartbeat.resumeQueuedRuns();
+      expect(await runStatus(waitingRunId)).toMatchObject({ status: "queued", errorCode: null });
+      expect(mockAdapterExecute).toHaveBeenCalledOnce();
+
+    } finally {
+      // Never leave the holder blocked: teardown drains running executions.
+      finishHolder();
+    }
+    await heartbeat.drainActiveRunExecutions();
+    expect(await runStatus(holdingRunId)).toMatchObject({ status: "succeeded" });
+    await heartbeat.resumeQueuedRuns();
+    await heartbeat.drainActiveRunExecutions();
+    expect(await runStatus(waitingRunId)).toMatchObject({ status: "succeeded" });
+    expect(mockAdapterExecute).toHaveBeenCalledTimes(2);
+  }, 180_000);
 });

@@ -145,6 +145,9 @@ import {
   updateDecisionQueueSchema,
   updateDecisionTriageSchema,
   updateDecisionRetentionSchema,
+  // Resource limits
+  createResourceLimitSchema,
+  updateResourceLimitSchema,
   // Routine
   createRoutineSchema,
   updateRoutineSchema,
@@ -7065,6 +7068,81 @@ const decisionRetentionSchema = z
     updatedAt: z.string().datetime(),
   })
   .strict();
+
+const resourceLimitSchema = z
+  .object({
+    id: z.string(),
+    companyId: z.string(),
+    key: z.string(),
+    name: z.string(),
+    description: z.string().nullable(),
+    slots: z.number().int().nonnegative(),
+    prioritiserAgentId: z.string().nullable(),
+    archivedAt: z.string().datetime().nullable(),
+    heldCount: z.number().int().nonnegative(),
+    waitingCount: z.number().int().nonnegative(),
+    createdAt: z.string().datetime(),
+    updatedAt: z.string().datetime(),
+  })
+  .strict();
+
+registerCurrentRoute({
+  method: "get",
+  path: "/api/companies/{companyId}/resource-limits",
+  tags: ["resource-limits"],
+  summary: "List resource limits with held and waiting counts",
+  query: z.object({ includeArchived: z.enum(["true", "false"]).optional() }),
+  responses: {
+    200: r.ok(z.array(resourceLimitSchema)),
+    401: r.unauthorized,
+    403: r.forbidden,
+  },
+});
+
+registerCurrentRoute({
+  method: "get",
+  path: "/api/companies/{companyId}/resource-limits/{key}",
+  tags: ["resource-limits"],
+  summary: "Get a resource limit",
+  responses: {
+    200: r.ok(resourceLimitSchema),
+    401: r.unauthorized,
+    403: r.forbidden,
+    404: r.notFound,
+  },
+});
+
+registerCurrentRoute({
+  method: "post",
+  path: "/api/companies/{companyId}/resource-limits",
+  tags: ["resource-limits"],
+  summary: "Create a resource limit",
+  body: createResourceLimitSchema,
+  responses: {
+    201: r.ok(resourceLimitSchema),
+    400: r.badRequest,
+    401: r.unauthorized,
+    403: r.forbidden,
+    409: r.conflict,
+    422: r.unprocessable,
+  },
+});
+
+registerCurrentRoute({
+  method: "patch",
+  path: "/api/companies/{companyId}/resource-limits/{key}",
+  tags: ["resource-limits"],
+  summary: "Update or archive a resource limit",
+  body: updateResourceLimitSchema,
+  responses: {
+    200: r.ok(resourceLimitSchema),
+    400: r.badRequest,
+    401: r.unauthorized,
+    403: r.forbidden,
+    404: r.notFound,
+    422: r.unprocessable,
+  },
+});
 
 registerCurrentRoute({
   method: "get",
