@@ -12,6 +12,7 @@ interface CompanyOptions extends BaseClientOptions {
   companyId?: string;
   includeArchived?: boolean;
   payloadJson?: string;
+  runIds?: string;
 }
 
 type Context = ReturnType<typeof resolveCommandContext>;
@@ -33,6 +34,17 @@ export function registerResourceCommands(program: Command): void {
   add(resource.command("update").description("Update a resource limit").argument("<key>", "Resource key")
     .requiredOption("--payload-json <json>", "JSON payload: name?, slots?, description?, prioritiserAgentId?, archived?"),
   (ctx, opts, key) => ctx.api.patch(apiPath`/api/companies/${ctx.companyId}/resource-limits/${key}`, JSON.parse(opts.payloadJson ?? "{}")));
+
+  add(resource.command("queue").description("Show the runs that hold and wait for a resource, in admission order")
+    .argument("<key>", "Resource key"),
+  (ctx, _opts, key) => ctx.api.get(apiPath`/api/companies/${ctx.companyId}/resource-limits/${key}/queue`));
+
+  add(resource.command("order").description("Set the order of the waiting runs (prioritiser agent or board)")
+    .argument("<key>", "Resource key")
+    .option("--run-ids <ids>", "Comma-separated run IDs, first to start first")
+    .option("--payload-json <json>", "JSON payload: { runIds: [...] }"),
+  (ctx, opts, key) => ctx.api.put(apiPath`/api/companies/${ctx.companyId}/resource-limits/${key}/queue/order`,
+    opts.payloadJson ? JSON.parse(opts.payloadJson) : { runIds: (opts.runIds ?? "").split(",").map(id => id.trim()).filter(Boolean) }));
 }
 
 function add(command: Command, run: (ctx: Context, opts: CompanyOptions, key: string) => Promise<unknown>): void {

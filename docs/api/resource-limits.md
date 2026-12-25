@@ -12,6 +12,8 @@ is free. See `doc/resource-limits.md` for how runs declare, claim and release.
 | GET | `/api/companies/{companyId}/resource-limits/{key}` | |
 | POST | `/api/companies/{companyId}/resource-limits` | board only; `409` when the key is taken |
 | PATCH | `/api/companies/{companyId}/resource-limits/{key}` | board only |
+| GET | `/api/companies/{companyId}/resource-limits/{key}/queue` | holders and waiting runs in admission order |
+| PUT | `/api/companies/{companyId}/resource-limits/{key}/queue/order` | the resource's prioritiser agent or the board |
 
 ## Create
 
@@ -41,3 +43,28 @@ Any of `name`, `description`, `slots`, `prioritiserAgentId`, `archived`.
 
 - Agent: `runtimeConfig.resources: ["builder"]`
 - Task: `executionPolicy.resources: ["builder"]`
+
+## Queue
+
+`GET …/queue` returns `{ resource, holders, waiting }`. Each entry:
+
+```json
+{
+  "runId": "…", "state": "waiting", "position": 1, "rank": null,
+  "waitingSince": "…", "heldAt": null, "agentId": "…", "agentName": "Builder",
+  "invocationSource": "assignment", "wakeReason": "issue_assigned",
+  "task": { "id": "…", "identifier": "ACME-12", "title": "…", "priority": "high", "status": "todo", "projectId": null, "labels": {} }
+}
+```
+
+## Order
+
+```json
+PUT …/queue/order
+{ "runIds": ["<first>", "<second>"] }
+```
+
+Returns `{ "ranked": [...], "skipped": [...] }`. The list replaces the stored
+order. Waiting runs that are not listed follow the listed ones in the default
+order (task priority, then arrival). `403` for an agent that is not the
+resource's prioritiser.
