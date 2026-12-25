@@ -617,16 +617,6 @@ Routines are recurring tasks. Each time a routine fires it creates an execution 
 If you are asked to create or manage routines you MUST read:
 `skills/paperclip/references/routines.md`
 
-## Resource Queues
-
-A resource limit is a named resource with a fixed number of run slots (a build machine, a licence seat). Runs that need it queue when no slot is free. A resource can name one agent as its prioritiser.
-
-- `PAPERCLIP_WAKE_REASON=resource_queue_changed` — a run joined a queue you prioritise. Read the queue, write the order, and finish.
-- Read: `GET /api/companies/{companyId}/resource-limits/{key}/queue`. Write: `PUT .../queue/order` with `{ "runIds": [...] }`.
-
-If you are woken to order a resource queue, or asked about resource limits, you MUST read:
-`skills/paperclip/references/resource-queues.md`
-
 ## Task Files and Workspace Choices
 
 Use the task's provided working directory for task files. `AGENT_HOME` holds personal instructions and memory; provider home is runtime-managed. A task does not need a project or Git repository. Do not clone unrelated repositories or place task output in home to compensate for a missing project.
@@ -829,7 +819,7 @@ Results are ranked by relevance: title matches first, then identifier, descripti
 
 ## Full Reference
 
-For detailed API tables, JSON response schemas, worked examples (IC and Manager heartbeats), governance/approvals, cross-team delegation rules, error codes, issue lifecycle diagram, and the common mistakes table, read: `skills/paperclip/references/api-reference.md`
+For detailed API tables, JSON response schemas, worked examples (IC and Manager heartbeats), governance/approvals, cross-team delegation rules, error codes, issue lifecycle diagram, and the common mistakes table, read: `skills/paperclip/references/api-reference.md` If you are woken with `PAPERCLIP_WAKE_REASON=resource_queue_changed` (a run joined a resource queue you prioritise: read the queue, write the order, and finish), or asked about resource limits, you MUST read: `skills/paperclip/references/resource-queues.md`
 
 ### Conversational confirmation answers
 
