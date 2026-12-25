@@ -1,5 +1,5 @@
-import type { ExecutionAgentQueue, IssueStatus } from "@paperclipai/shared";
-import { agentQueueWaitOf, isWaitingToStart } from "./agent-queue-wait";
+import type { IssueStatus } from "@paperclipai/shared";
+import { queueWaitOf, isWaitingToStart, type QueueWait } from "./agent-queue-wait";
 import type { LiveRunForIssue } from "../api/heartbeats";
 
 function isLiveRunStatus(status: string): boolean {
@@ -61,7 +61,7 @@ function shouldReplaceIssueStatusSnapshot(
 
 /** A task whose live runs have all not started yet; `queue` names the agent's line when the server reports it. */
 export interface IssueWaiting {
-  queue: ExecutionAgentQueue | null;
+  queue: QueueWait | null;
 }
 
 const waitingByIssueIds = new WeakMap<ReadonlySet<string>, ReadonlyMap<string, IssueWaiting>>();
@@ -78,7 +78,7 @@ export function collectLiveIssueIds(
     if (!run.issueId || !isLiveIssueRun(run, statusByIssueId.get(run.issueId))) continue;
     ids.add(run.issueId);
     if (!isWaitingToStart(run)) started.add(run.issueId);
-    else if (!waiting.get(run.issueId)?.queue) waiting.set(run.issueId, { queue: agentQueueWaitOf(run.execution) });
+    else if (!waiting.get(run.issueId)?.queue) waiting.set(run.issueId, { queue: queueWaitOf(run.execution) });
   }
   for (const issueId of started) waiting.delete(issueId);
   waitingByIssueIds.set(ids, waiting);

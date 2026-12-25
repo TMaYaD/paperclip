@@ -1,11 +1,10 @@
-import type { ExecutionAgentQueue } from "@paperclipai/shared";
 import { Hourglass } from "lucide-react";
 import { Link } from "@/lib/router";
-import { agentQueueConfigureHref, agentQueueWaitParts } from "@/lib/agent-queue-wait";
+import { queueWaitConfigure, queueWaitParts, type QueueWait } from "@/lib/agent-queue-wait";
 import { cn } from "@/lib/utils";
 
 /**
- * A run that waits for one of its agent's concurrency slots:
+ * A run that waits for a slot of its agent or of a company resource limit:
  * "Waiting for Codie · 20 slots max · 41 of 295 in line · Configure".
  * It is a quiet system wait, not work in progress: no spinner, no elapsed timer.
  */
@@ -14,11 +13,12 @@ export function AgentQueueWait({
   showConfigure = true,
   className,
 }: {
-  queue: ExecutionAgentQueue;
+  queue: QueueWait;
   showConfigure?: boolean;
   className?: string;
 }) {
-  const [waiting, limit, line] = agentQueueWaitParts(queue);
+  const [waiting, limit, line] = queueWaitParts(queue);
+  const configure = queueWaitConfigure(queue);
   return (
     <span
       className={cn("flex min-w-0 flex-wrap items-center gap-x-1.5 text-sm text-muted-foreground", className)}
@@ -38,9 +38,9 @@ export function AgentQueueWait({
         <>
           <span aria-hidden="true">·</span>
           <Link
-            to={agentQueueConfigureHref(queue)}
+            to={configure.href}
             className="text-foreground/80 underline-offset-2 hover:text-foreground hover:underline"
-            aria-label={`Configure ${queue.agentName}'s concurrent run limit`}
+            aria-label={configure.label}
           >
             Configure
           </Link>
@@ -51,8 +51,8 @@ export function AgentQueueWait({
 }
 
 /** List-row form: one muted word, the full sentence on hover. */
-export function AgentQueueWaitChip({ queue }: { queue: ExecutionAgentQueue | null }) {
-  const title = queue ? agentQueueWaitParts(queue).join(" · ") : "Waiting to start";
+export function AgentQueueWaitChip({ queue }: { queue: QueueWait | null }) {
+  const title = queue ? queueWaitParts(queue).join(" · ") : "Waiting to start";
   return (
     <span
       className="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground"

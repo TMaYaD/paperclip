@@ -1,6 +1,6 @@
 import { groupImageResources } from "./image-resources";
 import { AgentQueueWait } from "@/components/AgentQueueWait";
-import { agentQueueWaitOf } from "@/lib/agent-queue-wait";
+import { queueWaitOf } from "@/lib/agent-queue-wait";
 import { WAITING_TO_START_LABEL, useWaitingToStart } from "./useWaitingToStart";
 import { McpAppTurnViews, mcpAppRunRefreshKey } from "@/components/mcp-app/McpAppTurnViews";
 import { ToolCallProgressRunProvider } from "./tool-call-progress";
@@ -167,7 +167,7 @@ function useRunnerWaitingToStart({ runId, status, execution, startedAtMs }: Pick
 }
 
 function agentQueueWaitFor({ status, execution }: Pick<RunnerHeaderProps, "status" | "execution">) {
-  return status === "queued" ? agentQueueWaitOf(execution) : null;
+  return status === "queued" ? queueWaitOf(execution) : null;
 }
 
 /** One identity stays mounted while admission discovers the run's renderer. */

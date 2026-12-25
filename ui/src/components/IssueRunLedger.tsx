@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { AgentQueueWait } from "./AgentQueueWait";
-import { agentQueueWaitOf, isWaitingToStart } from "../lib/agent-queue-wait";
+import { queueWaitOf, isWaitingToStart } from "../lib/agent-queue-wait";
 import type { ActivityEvent, Issue, Agent, ProviderTraceMetadata } from "@paperclipai/shared";
 import {
   isResponsibleUserDenialCode,
@@ -851,7 +851,7 @@ export function IssueRunLedgerContent({
             }
             const run = item.run;
             const nextAction = run.execution ? run.execution.nextAction : run.nextAction;
-            const agentQueue = isWaitingToStart(run) ? agentQueueWaitOf(run.execution) : null;
+            const agentQueue = isWaitingToStart(run) ? queueWaitOf(run.execution) : null;
             const liveness = livenessCopyForRun(run);
             const stopReason = stopReasonLabel(run);
             const duration = formatDuration(run.startedAt, run.finishedAt);

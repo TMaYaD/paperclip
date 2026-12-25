@@ -431,10 +431,9 @@ import {
   type WorkspaceFileRef,
   workspaceFileRefSchema,
   isUuidLike,
-  type ExecutionAgentQueue,
 } from "@paperclipai/shared";
 import { AgentQueueWaitChip } from "@/components/AgentQueueWait";
-import { agentQueueWaitOf, isWaitingToStart } from "@/lib/agent-queue-wait";
+import { queueWaitOf, isWaitingToStart, type QueueWait } from "@/lib/agent-queue-wait";
 import { taskStatusIconProps } from "@/lib/task-status-presentation";
 import { openSafeUrl } from "@/lib/safe-url";
 
@@ -542,7 +541,7 @@ export function shouldScrollIssueDetailToTopOnNavigation(input: {
   return input.previousIssueId !== input.nextIssueId;
 }
 
-type LiveRunSummary = { count: number; waitingOnly: boolean; agentQueue: ExecutionAgentQueue | null };
+type LiveRunSummary = { count: number; waitingOnly: boolean; agentQueue: QueueWait | null };
 const EMPTY_LIVE_RUN_SUMMARY: LiveRunSummary = { count: 0, waitingOnly: false, agentQueue: null };
 
 function summarizeLiveRuns(
@@ -552,7 +551,7 @@ function summarizeLiveRuns(
   return {
     count: runs.length,
     waitingOnly: runs.every(run => isWaitingToStart(run)),
-    agentQueue: runs.map(run => agentQueueWaitOf(run.execution)).find(Boolean) ?? null,
+    agentQueue: runs.map(run => queueWaitOf(run.execution)).find(Boolean) ?? null,
   };
 }
 

@@ -5,6 +5,7 @@ import {
   Download,
   FlaskConical,
   KeyRound,
+  Layers,
   Link2,
   MonitorCog,
   Puzzle,
@@ -143,6 +144,7 @@ export function CompanySettingsSidebar() {
             />
           )}
           <SidebarNavItem to="/company/settings/connections" label="Connections" icon={Link2} end />
+          <SidebarNavItem to="/company/settings/resource-limits" label="Resource limits" icon={Layers} end />
           {showPage("instance.access") && (
             <SidebarNavItem
               to={`${INSTANCE_SETTINGS_PATH_PREFIX}/access`}
