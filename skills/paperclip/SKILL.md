@@ -819,7 +819,7 @@ Results are ranked by relevance: title matches first, then identifier, descripti
 
 ## Full Reference
 
-For detailed API tables, JSON response schemas, worked examples (IC and Manager heartbeats), governance/approvals, cross-team delegation rules, error codes, issue lifecycle diagram, and the common mistakes table, read: `skills/paperclip/references/api-reference.md`
+For detailed API tables, JSON response schemas, worked examples (IC and Manager heartbeats), governance/approvals, cross-team delegation rules, error codes, issue lifecycle diagram, and the common mistakes table, read: `skills/paperclip/references/api-reference.md` If you are woken with `PAPERCLIP_WAKE_REASON=resource_queue_changed` (a run joined a resource queue you prioritise: read the queue, write the order, and finish), or asked about resource limits, you MUST read: `skills/paperclip/references/resource-queues.md`
 
 ### Conversational confirmation answers
 

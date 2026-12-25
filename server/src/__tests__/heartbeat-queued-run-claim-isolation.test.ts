@@ -624,4 +624,51 @@ describeEmbeddedPostgres("heartbeat queued-run claim isolation", () => {
     expect(await runStatus(waitingRunId)).toMatchObject({ status: "succeeded" });
     expect(mockAdapterExecute).toHaveBeenCalledTimes(2);
   }, 180_000);
+
+  it("wakes the resource's prioritiser agent once when a second run starts to wait", async () => {
+    const { companyId, agentId: prioritiserId } = await insertAgent();
+    // A system wake runs on behalf of a company member.
+    const userId = randomUUID();
+    await db.insert(authUsers).values({ id: userId, name: "Queue owner", email: `${userId}@paperclip.test`,
+      createdAt: new Date(), updatedAt: new Date() });
+    await db.insert(companyMemberships).values({ companyId, principalType: "user", principalId: userId,
+      status: "active", membershipRole: "owner" });
+    const builderAgent = async () => {
+      const id = randomUUID();
+      await db.insert(agents).values({ id, companyId, name: `Builder ${id.slice(0, 4)}`, role: "engineer", status: "idle",
+        adapterType: "codex_local", adapterConfig: {}, permissions: {},
+        runtimeConfig: { resources: ["builder"], heartbeat: { enabled: true, intervalSec: 60, wakeOnDemand: true, maxConcurrentRuns: 1 } } });
+      return id;
+    };
+    const [resource] = await db.insert(resourceLimits)
+      .values({ companyId, key: "builder", name: "Build machine", slots: 1, prioritiserAgentId: prioritiserId }).returning();
+    for (let index = 0; index < 3; index += 1) await insertClaimableRun(companyId, await builderAgent());
+
+    let finishBuilders!: () => void;
+    const buildersFinished = new Promise<void>((resolve) => { finishBuilders = resolve; });
+    const result = await mockAdapterExecute();
+    mockAdapterExecute.mockClear();
+    // Builder runs stay running until released; the prioritiser's run finishes at once.
+    mockAdapterExecute.mockImplementation((async (ctx: { agent: { id: string } }) => {
+      if (ctx.agent.id !== prioritiserId) await buildersFinished;
+      return result;
+    }) as unknown as typeof mockAdapterExecute);
+    const prioritiserRuns = () => db.select({ id: heartbeatRuns.id, status: heartbeatRuns.status, context: heartbeatRuns.contextSnapshot })
+      .from(heartbeatRuns).where(sql`${heartbeatRuns.agentId} = ${prioritiserId}`);
+    try {
+      await heartbeat.resumeQueuedRuns();
+      await vi.waitFor(async () => expect(await prioritiserRuns()).toHaveLength(1), { timeout: 60_000, interval: 200 });
+      expect((await prioritiserRuns())[0]!.context).toMatchObject({ wakeReason: "resource_queue_changed",
+        taskKey: `resource-queue:${resource!.id}`, resourceId: resource!.id, resourceKey: "builder", waitingCount: 2 });
+      const states = (await db.select({ state: resourceSlotClaims.state }).from(resourceSlotClaims)).map(row => row.state).sort();
+      expect(states).toEqual(["held", "waiting", "waiting"]);
+      // Passes that refuse the same waiting runs again do not wake the prioritiser again.
+      await heartbeat.resumeQueuedRuns();
+      await heartbeat.resumeQueuedRuns();
+      expect(await prioritiserRuns()).toHaveLength(1);
+    } finally {
+      finishBuilders();
+      mockAdapterExecute.mockImplementation(async () => result);
+    }
+  }, 180_000);
 });

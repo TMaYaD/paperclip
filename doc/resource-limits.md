@@ -41,8 +41,32 @@ The board shows it as "Waiting for <resource>" with its place in line
 (`ExecutionProjection.cause = "resource_at_capacity"`, `resourceQueue`).
 
 Order of the queue: the prioritiser's rank (ranked runs first), then task
-priority, then arrival. Until the prioritiser API exists, every rank is empty
-and the order is task priority, then arrival.
+priority, then arrival.
+
+## The prioritiser
+
+A resource can name one agent (`prioritiserAgentId`) that orders its queue.
+Any adapter works. A `process` agent covers the case of a plain command: it
+gets `PAPERCLIP_API_KEY` and can call `paperclipai resource queue` and
+`paperclipai resource order`.
+
+- When a run joins the queue and more than one run waits, the server wakes the
+  prioritiser (`reason: resource_queue_changed`, with `resourceKey` and
+  `resourceId` in the wake context). A wake that has not started yet is not
+  doubled. A wake that is already running gets one successor, because it may
+  have read the queue before the change.
+- The agent reads `GET …/resource-limits/:key/queue` and writes
+  `PUT …/resource-limits/:key/queue/order` with `{ "runIds": [...] }`. The list
+  replaces the stored order. Runs that are left out follow in the default
+  order.
+- Only the prioritiser of the resource and the board can write the order.
+- The queue never waits for the prioritiser. A free slot goes to the head of
+  the stored order at once. If the wake fails (for example a paused agent), the
+  default order applies.
+- The system wake runs on behalf of a company member. A company with no member
+  cannot wake a prioritiser.
+
+Agent instructions are in `skills/paperclip/references/resource-queues.md`.
 
 ## What starts a waiting run
 
@@ -66,6 +90,8 @@ There is no timer and no polling.
 | GET | `/api/companies/:companyId/resource-limits/:key` | board, agents |
 | POST | `/api/companies/:companyId/resource-limits` | board (not viewers) |
 | PATCH | `/api/companies/:companyId/resource-limits/:key` | board (not viewers) |
+| GET | `/api/companies/:companyId/resource-limits/:key/queue` | board, agents |
+| PUT | `/api/companies/:companyId/resource-limits/:key/queue/order` | board, the resource's prioritiser |
 
 `PATCH` takes `name`, `description`, `slots`, `prioritiserAgentId` and
 `archived`. Archiving stops the limit and clears its queue; the key stays
@@ -75,6 +101,8 @@ taken. Each resource reports `heldCount` and `waitingCount`.
 paperclipai resource list
 paperclipai resource create --payload-json '{"key":"builder","name":"Build machine","slots":2}'
 paperclipai resource update builder --payload-json '{"slots":3}'
+paperclipai resource queue builder
+paperclipai resource order builder --run-ids <runId>,<runId>
 ```
 
 ## Known limits
@@ -84,5 +112,5 @@ paperclipai resource update builder --payload-json '{"slots":3}'
 - A waiter that another gate holds back while it stays `queued` (a temporary
   budget hold) still counts as able to start. The liveness re-drive bounds the
   delay.
-- `prioritiserAgentId` is stored but nothing wakes the agent or accepts an
-  order yet.
+- The prioritiser is not woken when a run leaves the queue or when only one
+  run waits.

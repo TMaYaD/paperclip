@@ -201,7 +201,7 @@ import { releaseProviderLimitWaits } from "./provider-limit-wait.js";
 import { dispatchForAgent, outsideAgentDispatch } from "../agent-start-lock.js";
 import { AgentRunSlotsFull, assertAgentRunSlotFree } from "./run-slot-admission.js";
 import { ResourceSlotsFull, assertResourceSlotsFree } from "../../modules/resource-limits/index.js";
-import { parkRunForResources } from "./resource-wait.js";
+import { parkRunForResources, wakeResourcePrioritisers } from "./resource-wait.js";
 import {
   evaluateAgentInvokability,
   shouldCancelRunsForNonInvokableAgent,
@@ -1286,6 +1286,14 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
     });
   }
 
+  /** The refused run takes its place in line; a failed prioritiser wake only leaves the default order. */
+  async function parkForResources(run: typeof heartbeatRuns.$inferSelect, refusal: ResourceSlotsFull) {
+    const parked = await parkRunForResources(db, run, refusal);
+    await wakeResourcePrioritisers(db, enqueueWakeup, run.companyId, parked.joinedResourceIds).catch((err) => {
+      logger.warn({ err, runId: run.id, companyId: run.companyId }, "resource prioritiser wake failed; the queue keeps its default order");
+    });
+  }
+
   async function claimQueuedRun(
     run: typeof heartbeatRuns.$inferSelect,
     companyAgents?: AgentOrgRow[],
@@ -2126,7 +2134,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
                 return { kind: "stale" as const, run: null };
               }
               if (error instanceof ResourceSlotsFull) {
-                await parkRunForResources(db, run, error);
+                await parkForResources(run, error);
                 if (slots) slots.resourceWait = true;
                 return { kind: "stale" as const, run: null };
               }
@@ -2222,7 +2230,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
             return null;
           }
           if (error instanceof ResourceSlotsFull) {
-            await parkRunForResources(db, run, error);
+            await parkForResources(run, error);
             if (slots) slots.resourceWait = true;
             return null;
           }

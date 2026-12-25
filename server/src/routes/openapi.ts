@@ -147,6 +147,7 @@ import {
   updateDecisionRetentionSchema,
   // Resource limits
   createResourceLimitSchema,
+  orderResourceQueueSchema,
   updateResourceLimitSchema,
   // Routine
   createRoutineSchema,
@@ -7141,6 +7142,62 @@ registerCurrentRoute({
     403: r.forbidden,
     404: r.notFound,
     422: r.unprocessable,
+  },
+});
+
+const resourceQueueEntrySchema = z
+  .object({
+    runId: z.string(),
+    state: z.enum(["held", "waiting"]),
+    position: z.number().int().positive().nullable(),
+    rank: z.number().int().nullable(),
+    waitingSince: z.string().datetime(),
+    heldAt: z.string().datetime().nullable(),
+    agentId: z.string(),
+    agentName: z.string().nullable(),
+    invocationSource: z.string().nullable(),
+    wakeReason: z.string().nullable(),
+    task: z
+      .object({
+        id: z.string(),
+        identifier: z.string().nullable(),
+        title: z.string(),
+        priority: z.string(),
+        status: z.string(),
+        projectId: z.string().nullable(),
+        labels: z.record(z.string(), z.string()),
+      })
+      .strict()
+      .nullable(),
+  })
+  .strict();
+
+registerCurrentRoute({
+  method: "get",
+  path: "/api/companies/{companyId}/resource-limits/{key}/queue",
+  tags: ["resource-limits"],
+  summary: "List the runs that hold and wait for a resource, in admission order",
+  responses: {
+    200: r.ok(z.object({ resource: resourceLimitSchema, holders: z.array(resourceQueueEntrySchema),
+      waiting: z.array(resourceQueueEntrySchema) }).strict()),
+    401: r.unauthorized,
+    403: r.forbidden,
+    404: r.notFound,
+  },
+});
+
+registerCurrentRoute({
+  method: "put",
+  path: "/api/companies/{companyId}/resource-limits/{key}/queue/order",
+  tags: ["resource-limits"],
+  summary: "Set the order of the waiting runs (the resource's prioritiser agent or the board)",
+  body: orderResourceQueueSchema,
+  responses: {
+    200: r.ok(z.object({ ranked: z.array(z.string()), skipped: z.array(z.string()) }).strict()),
+    400: r.badRequest,
+    401: r.unauthorized,
+    403: r.forbidden,
+    404: r.notFound,
   },
 });
 

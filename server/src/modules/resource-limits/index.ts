@@ -3,7 +3,9 @@ import { createPostgresResourceLimitStore } from "./adapters/postgres.js";
 import { createResourceLimitCommands } from "./application/resource-limits.js";
 
 export type { ResourceLimitRecord, ResourceLimitResult, ResourceLimitActor } from "./application/resource-limits.js";
-export type { ResourceWaitPlace } from "./adapters/postgres.js";
+export type { ResourceWaitPlace, QueueEntryRow } from "./adapters/postgres.js";
+// Queue reads and the prioritiser's order; the route checks who may call them.
+export { contendedPrioritisers, readResourceQueue, orderResourceQueue } from "./adapters/postgres.js";
 // The claim gate and its companions run inside the caller's transaction.
 export {
   ResourceSlotsFull, assertResourceSlotsFree, recordResourceWait, runHoldsResourceSlot, resourceWaitPlaces,

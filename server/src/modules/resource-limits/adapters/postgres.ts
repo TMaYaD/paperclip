@@ -254,3 +254,82 @@ export function createPostgresResourceLimitStore(db: Db) {
 }
 
 export type ResourceLimitStore = ReturnType<typeof createPostgresResourceLimitStore>;
+
+/** Of the given resources, those with a prioritiser and more than one waiting run: an order would matter. */
+export async function contendedPrioritisers(db: Db, companyId: string, resourceIds: string[]) {
+  if (resourceIds.length === 0) return [];
+  const rows = await db.select().from(resourceLimits).where(and(eq(resourceLimits.companyId, companyId),
+    inArray(resourceLimits.id, resourceIds), isNull(resourceLimits.archivedAt)));
+  const withPrioritiser = rows.filter(row => row.prioritiserAgentId);
+  const waiters = await loadWaiters(db, withPrioritiser.map(row => row.id));
+  return withPrioritiser.map(row => ({ resourceId: row.id, key: row.key, prioritiserAgentId: row.prioritiserAgentId!,
+    waitingCount: waiters.filter(waiter => waiter.resourceId === row.id).length }))
+    .filter(entry => entry.waitingCount > 1);
+}
+
+export type QueueEntryRow = {
+  runId: string; state: "held" | "waiting"; position: number | null; rank: number | null; waitingSince: Date; heldAt: Date | null;
+  agentId: string; agentName: string | null; invocationSource: string | null; wakeReason: string | null;
+  task: { id: string; identifier: string | null; title: string; priority: string; status: string; projectId: string | null;
+    labels: Record<string, string> } | null;
+};
+
+/** The resource with its holders and its waiting runs in admission order. Null when the key is unknown. */
+export async function readResourceQueue(db: Db, companyId: string, key: string) {
+  const [resource] = await db.select().from(resourceLimits)
+    .where(and(eq(resourceLimits.companyId, companyId), eq(resourceLimits.key, key)));
+  if (!resource) return null;
+  const rows = await db.select({
+    runId: claims.runId, state: claims.state, rank: claims.rank, waitingSince: claims.waitingSince, heldAt: claims.heldAt,
+    runStatus: heartbeatRuns.status, agentId: heartbeatRuns.agentId, agentName: agents.name,
+    invocationSource: heartbeatRuns.invocationSource,
+    wakeReason: sql<string | null>`${heartbeatRuns.contextSnapshot}->>'wakeReason'`,
+    taskId: issues.id, identifier: issues.identifier, title: issues.title, priority: issues.priority, status: issues.status,
+    projectId: issues.projectId, labels: issues.kvLabels,
+  }).from(claims)
+    .innerJoin(heartbeatRuns, eq(heartbeatRuns.id, claims.runId))
+    .innerJoin(agents, eq(agents.id, heartbeatRuns.agentId))
+    .leftJoin(issues, sql`${issues.id}::text = coalesce(${heartbeatRuns.issueId}::text, ${heartbeatRuns.contextSnapshot}->>'issueId')`)
+    .where(and(eq(claims.resourceId, resource.id), sql`(
+      (${claims.state} = 'held' and ${heartbeatRuns.status} = 'running')
+      or (${claims.state} = 'waiting' and ${heartbeatRuns.status} in ('queued', 'scheduled_retry')))`));
+  const entry = (row: typeof rows[number], position: number | null): QueueEntryRow => ({
+    runId: row.runId, state: row.state as "held" | "waiting", position, rank: row.rank, waitingSince: row.waitingSince,
+    heldAt: row.heldAt, agentId: row.agentId, agentName: row.agentName, invocationSource: row.invocationSource,
+    wakeReason: row.wakeReason,
+    task: row.taskId ? { id: row.taskId, identifier: row.identifier, title: row.title!, priority: row.priority!, status: row.status!,
+      projectId: row.projectId, labels: row.labels ?? {} } : null,
+  });
+  const order = orderWaiters(rows.filter(row => row.state === "waiting").map(row => ({ runId: row.runId, rank: row.rank,
+    priorityRank: taskPriorityRank(row.priority), waitingSince: row.waitingSince, startable: true })));
+  const byRun = new Map(rows.map(row => [row.runId, row]));
+  const holders = rows.filter(row => row.state === "held")
+    .sort((a, b) => (a.heldAt?.getTime() ?? 0) - (b.heldAt?.getTime() ?? 0)).map(row => entry(row, null));
+  return { resource: { ...resource, heldCount: holders.length, waitingCount: order.length },
+    holders, waiting: order.map((waiter, index) => entry(byRun.get(waiter.runId)!, index + 1)) };
+}
+
+/**
+ * Stores the prioritiser's order: the listed waiting runs get rank 0, 1, 2 …
+ * and every other waiting run returns to the default order. `beforeWrite` runs
+ * in the transaction, before the write, when a slot is free (the new head may
+ * be able to start).
+ */
+export async function orderResourceQueue(db: Db, input: { companyId: string; key: string; runIds: string[] },
+  beforeWrite: (tx: Db, effect: { slotFree: boolean }) => Promise<void>) {
+  return db.transaction(async (transaction) => {
+    const tx = transaction as unknown as Db;
+    const [resource] = await tx.select().from(resourceLimits)
+      .where(and(eq(resourceLimits.companyId, input.companyId), eq(resourceLimits.key, input.key))).for("no key update");
+    if (!resource) return null;
+    const waiting = new Set((await loadWaiters(tx, [resource.id])).map(waiter => waiter.runId));
+    const ranked = [...new Set(input.runIds)].filter(runId => waiting.has(runId));
+    const skipped = [...new Set(input.runIds)].filter(runId => !waiting.has(runId));
+    const held = (await heldCounts(tx, [resource.id])).get(resource.id) ?? 0;
+    await beforeWrite(tx, { slotFree: held < resource.slots });
+    await tx.update(claims).set({ rank: null }).where(and(eq(claims.resourceId, resource.id), eq(claims.state, "waiting")));
+    for (const [index, runId] of ranked.entries())
+      await tx.update(claims).set({ rank: index }).where(and(eq(claims.resourceId, resource.id), eq(claims.runId, runId)));
+    return { resource, ranked, skipped };
+  });
+}

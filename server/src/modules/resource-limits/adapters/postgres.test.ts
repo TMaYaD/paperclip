@@ -10,7 +10,7 @@ import { resourceLimitRoutes } from "../../../routes/resource-limits.js";
 import { listUndispatchedQueuedRuns } from "../../../services/queued-run-dispatch-liveness.js";
 import { createResourceLimits } from "../index.js";
 import {
-  ResourceSlotsFull, assertResourceSlotsFree, recordResourceWait, resourceWaitPlaces, runHoldsResourceSlot,
+  ResourceSlotsFull, assertResourceSlotsFree, contendedPrioritisers, recordResourceWait, resourceWaitPlaces, runHoldsResourceSlot,
 } from "./postgres.js";
 
 const support = await getEmbeddedPostgresTestSupport();
@@ -262,5 +262,64 @@ describe.skipIf(!support.supported)("resource limit storage", () => {
     const actions = (await db.select({ action: activityLog.action, entityId: activityLog.entityId }).from(activityLog)
       .where(eq(activityLog.companyId, companyId))).map(row => `${row.action}:${row.entityId === created.body.id}`);
     expect(actions.sort()).toEqual(["resource_limit.created:true", "resource_limit.updated:true", "resource_limit.updated:true"]);
+  });
+
+  it("lets the prioritiser agent and the board order the queue, and nobody else", async () => {
+    const companyId = await company();
+    const prioritiser = await agent(companyId, []);
+    const outsider = await agent(companyId, []);
+    const builder = await resource(companyId, "builder", 1, { prioritiserAgentId: prioritiser.id });
+    const app = (actor: Record<string, unknown>) => {
+      const testApp = express();
+      testApp.use(express.json());
+      testApp.use((req, _res, next) => { (req as unknown as { actor: unknown }).actor = actor; next(); });
+      testApp.use("/api", resourceLimitRoutes(db));
+      testApp.use(errorHandler);
+      return testApp;
+    };
+    const as = (agentId: string) => ({ type: "agent", source: "agent_key", companyId, agentId, keyId: null, keyScope: { kind: "standard" }, runId: null });
+    const board = { type: "board", source: "local_implicit", userId: "board-user", companyIds: [companyId], isInstanceAdmin: false };
+    const base = `/api/companies/${companyId}/resource-limits/builder/queue`;
+
+    const holder = await queuedRun(await agent(companyId));
+    expect(await claim(holder)).toBe("running");
+    const first = await queuedRun(await agent(companyId));
+    expect(await claim(first)).toBe("waiting");
+    // One waiting run needs no order.
+    expect(await contendedPrioritisers(db, companyId, [builder.id])).toEqual([]);
+    const second = await queuedRun(await agent(companyId));
+    const third = await queuedRun(await agent(companyId));
+    expect(await claim(second)).toBe("waiting");
+    expect(await claim(third)).toBe("waiting");
+    expect(await contendedPrioritisers(db, companyId, [builder.id]))
+      .toEqual([{ resourceId: builder.id, key: "builder", prioritiserAgentId: prioritiser.id, waitingCount: 3 }]);
+
+    const waitingIds = async (actor: Record<string, unknown>) =>
+      (await request(app(actor)).get(base).expect(200)).body.waiting.map((entry: { runId: string }) => entry.runId);
+    const queue = (await request(app(as(outsider.id))).get(base).expect(200)).body;
+    expect(queue.resource).toMatchObject({ key: "builder", heldCount: 1, waitingCount: 3 });
+    expect(queue.holders).toMatchObject([{ runId: holder.id, state: "held", position: null }]);
+    expect(queue.waiting).toMatchObject([
+      { runId: first.id, state: "waiting", position: 1, rank: null, agentId: first.agentId, task: null },
+      { runId: second.id, position: 2 }, { runId: third.id, position: 3 }]);
+
+    await request(app(as(outsider.id))).put(`${base}/order`).send({ runIds: [third.id] }).expect(403);
+    await request(app(as(prioritiser.id))).put(`${base}/order`).send({ runIds: ["not-a-run"] }).expect(400);
+    const ordered = await request(app(as(prioritiser.id))).put(`${base}/order`)
+      .send({ runIds: [third.id, holder.id, first.id] }).expect(200);
+    expect(ordered.body).toEqual({ ranked: [third.id, first.id], skipped: [holder.id] });
+    expect(await waitingIds(board)).toEqual([third.id, first.id, second.id]);
+
+    // A new list replaces the old one: runs left out return to the default order.
+    await request(app(board)).put(`${base}/order`).send({ runIds: [second.id] }).expect(200);
+    expect(await waitingIds(board)).toEqual([second.id, first.id, third.id]);
+
+    await end(holder);
+    expect(await claim(first)).toBe("waiting");
+    expect(await claim(second)).toBe("running");
+    await request(app(board)).put(`/api/companies/${companyId}/resource-limits/missing/queue/order`).send({ runIds: [] }).expect(404);
+    const logged = await db.select({ action: activityLog.action }).from(activityLog)
+      .where(and(eq(activityLog.companyId, companyId), eq(activityLog.action, "resource_limit.queue_ordered")));
+    expect(logged).toHaveLength(2);
   });
 });
