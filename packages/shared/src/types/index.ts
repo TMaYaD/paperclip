@@ -111,6 +111,7 @@ export type {
   DecisionTriage,
   DecisionTriageDecideBy,
 } from "./decision-queue.js";
+export type { ResourceLimit, ResourceQueue, ResourceQueueEntry, ResourceQueueOrderResult } from "./resource-limit.js";
 export type {
   DecisionTrainingExample,
   DecisionTrainingNotesHistoryEntry,

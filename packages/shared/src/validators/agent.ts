@@ -1,6 +1,7 @@
 import { agentAppearanceSchema } from "../agent-appearance.js";
 import { aiRuntimeConnectionBindingSchema as aiConnectionBindingSchema } from "../ai-connection-router.js";
 import { z } from "zod";
+import { resourceRequirementsSchema } from "./resource-limit.js";
 import {
   AGENT_ICON_NAMES,
   AGENT_ROLES,
@@ -75,6 +76,8 @@ export const createAgentInstructionsBundleSchema = z.object({
 export const agentRuntimeConfigSchema = z.object({
   aiConnection: aiConnectionBindingSchema.optional(),
   cloudTrialInference: z.boolean().optional(),
+  /** Keys of the resource limits every run of this agent needs a slot of. */
+  resources: resourceRequirementsSchema.optional(),
   debug: z.object({
     providerTrace: z.literal("raw").optional(),
   }).strict().optional(),

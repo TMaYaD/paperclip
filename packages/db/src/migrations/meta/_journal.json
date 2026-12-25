@@ -3627,6 +3627,13 @@
       "when": 1797805494666,
       "tag": "0519_budget_model_filter",
       "breakpoints": true
+    },
+    {
+      "idx": 520,
+      "version": "7",
+      "when": 1798188110034,
+      "tag": "0520_resource_limits",
+      "breakpoints": true
     }
   ]
 }

@@ -23,6 +23,7 @@ import { hasPendingRunCleanup } from "./execution-blocker.js";
 import { isAgentAwaitingSetup } from "../modules/agent-lifecycle/index.js";
 import { NATIVE_RESPONSE_WAKE_WAITING_REASON } from "./native-runtime/status-arbiter.js";
 import { agentQueueLinesForRuns } from "./heartbeat/queued-run-line.js";
+import { resourceWaitPlaces } from "../modules/resource-limits/index.js";
 import { isAcknowledgedLegacyUserStop, runStopPresentationJson } from "./run-cancellation.js";
 const MAX_PREDECESSOR_CLEANUP_CHECKS = 16;
 const ANOTHER_ROUTINE_TASK = "another task in this routine";
@@ -211,6 +212,14 @@ export async function executionProjectionsForRuns(
   const agentQueueByRun = queuedRuns.some(run => !run.startedAt)
     ? await read(() => agentQueueLinesForRuns(db, companyId, queuedRuns.filter(run => !run.startedAt), now))
     : new Map<string, NonNullable<ExecutionProjection["agentQueue"]>>();
+  // Queued runs that a resource limit holds back, with their place in that resource's queue.
+  const resourceQueueByRun = new Map<string, NonNullable<ExecutionProjection["resourceQueue"]>>();
+  if (queuedRuns.length) {
+    const places = await read(() => resourceWaitPlaces(db, companyId, queuedRuns.map(run => run.id)));
+    for (const place of places.values()) resourceQueueByRun.set(place.runId, { resourceKey: place.resource.key,
+      resourceName: place.resource.name, slots: place.resource.slots, heldCount: place.heldCount,
+      position: place.position, waitingCount: place.waitingCount });
+  }
   const issueIdOf = (run: Run) => run.nativeIssueId ?? text(run.contextSnapshot?.issueId);
   const queuedIssueIds = [...new Set(queuedRuns.map(issueIdOf).filter((id): id is string => !!id))];
   // A routine runs one execution at a time (issues_open_routine_execution_uq):
@@ -314,6 +323,7 @@ export async function executionProjectionsForRuns(
         currentResponseWait(run),
         agentQueueByRun.get(run.id),
         run.status === "queued" && !run.startedAt ? routineHolderByIssue.get(issueIdOf(run) ?? "") : undefined,
+        resourceQueueByRun.get(run.id),
       ),
     );
   }
@@ -344,6 +354,7 @@ export function projectExecution(
   agentQueue?: ExecutionProjection["agentQueue"],
   /** The open task of the same routine that holds the routine's one execution. */
   routineHolder?: string,
+  resourceQueue?: ExecutionProjection["resourceQueue"],
 ): ExecutionProjection {
   const detail = coordinator?.failureDetail ?? {};
   const successorRunId = text(detail.successorRunId);
@@ -602,6 +613,13 @@ export function projectExecution(
     projection.cause = "routine_execution_in_progress";
     projection.nextAction = `This routine runs one task at a time and ${routineHolder === ANOTHER_ROUTINE_TASK ? "another of its tasks" : routineHolder} is still open with its run. This task starts automatically when that one finishes.`;
     return set("queued", `Waiting for ${routineHolder} to finish`);
+  }
+  // Checked before the agent's limit: the claim reaches the resource gate only once the agent has a free slot.
+  if (run.status === "queued" && resourceQueue) {
+    projection.cause = "resource_at_capacity";
+    projection.resourceQueue = resourceQueue;
+    projection.nextAction = `${resourceQueue.resourceName} is in use by ${resourceQueue.heldCount} of ${resourceQueue.slots} runs it allows at once. This task is ${resourceQueue.position} of ${resourceQueue.waitingCount} in line and starts automatically when a slot frees.`;
+    return set("queued", `Waiting for ${resourceQueue.resourceName}`);
   }
   if (run.status === "queued" && !run.startedAt && agentQueue) {
     projection.cause = "agent_at_capacity";

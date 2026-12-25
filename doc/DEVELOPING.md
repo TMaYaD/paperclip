@@ -668,6 +668,7 @@ tests are the source of truth.
 | Worktree commands and seeding | [worktrees.md](worktrees.md) |
 | Restarts and deploys | [hot-restart-deploys.md](hot-restart-deploys.md) |
 | Heartbeat service and background workers | [heartbeat-internals.md](heartbeat-internals.md) |
+| Resource limits (slots that runs hold and queue for) | [resource-limits.md](resource-limits.md) |
 | Paperclip Runner | [RUNNER-INTEGRATION-PLAYBOOK.md](RUNNER-INTEGRATION-PLAYBOOK.md), [runner-internals.md](runner-internals.md) |
 | Workspace directories, repositories, caches | [workspace-repositories.md](workspace-repositories.md) |
 | Managed-cloud and remote workspace storage | [workspace-storage.md](workspace-storage.md) |

@@ -200,6 +200,8 @@ import { AI_CONNECTION_POOL_WAIT_RETRY_REASON, allowsDependencyBlockedWake, extr
 import { releaseProviderLimitWaits } from "./provider-limit-wait.js";
 import { dispatchForAgent, outsideAgentDispatch } from "../agent-start-lock.js";
 import { AgentRunSlotsFull, assertAgentRunSlotFree } from "./run-slot-admission.js";
+import { ResourceSlotsFull, assertResourceSlotsFree } from "../../modules/resource-limits/index.js";
+import { parkRunForResources } from "./resource-wait.js";
 import {
   evaluateAgentInvokability,
   shouldCancelRunsForNonInvokableAgent,
@@ -1289,7 +1291,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
     companyAgents?: AgentOrgRow[],
     deferredPostCommitEffects?: WakeQueuePostCommitEffect[],
     deferredCancellations?: Array<() => Promise<void>>,
-    slots?: { full: boolean },
+    slots?: { full: boolean; resourceWait?: boolean },
   ) {
     if (run.status !== "queued") return run;
     // Every start path ends here (dispatch passes, executeRun of a queued run,
@@ -1974,6 +1976,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
                 await withExternalAdmissionGuard(tx, run.companyId, run.agentId, async () => {
                   await assertNoExternalOverlap(tx, run.companyId, run.agentId);
                   await assertAgentRunSlotFree(tx, run);
+                  await assertResourceSlotsFree(tx as unknown as Db, run, new Date());
                 });
                 await notifyChatRunMilestones(tx, { companyId: run.companyId, issueId });
                 const [claimedRun] = await tx
@@ -2073,6 +2076,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
               await withExternalAdmissionGuard(tx, run.companyId, run.agentId, async () => {
                 await assertNoExternalOverlap(tx, run.companyId, run.agentId);
                 await assertAgentRunSlotFree(tx, run);
+                await assertResourceSlotsFree(tx as unknown as Db, run, new Date());
               });
               await notifyChatRunMilestones(tx, { companyId: run.companyId, issueId });
               await tx
@@ -2114,11 +2118,16 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
                 ? { kind: "claimed" as const, run: claimedRun }
                 : { kind: "stale" as const, run: null };
             })
-            .catch((error) => {
+            .catch(async (error) => {
               if (isExternalChatWaitAuthorizationContention(error) || error instanceof RunAdmissionClosedDuringClaim)
                 return { kind: "stale" as const, run: null };
               if (error instanceof AgentRunSlotsFull) {
                 if (slots) slots.full = true;
+                return { kind: "stale" as const, run: null };
+              }
+              if (error instanceof ResourceSlotsFull) {
+                await parkRunForResources(db, run, error);
+                if (slots) slots.resourceWait = true;
                 return { kind: "stale" as const, run: null };
               }
               throw error;
@@ -2196,6 +2205,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
             await withExternalAdmissionGuard(claimTx, run.companyId, run.agentId, async () => {
               await assertNoExternalOverlap(claimTx, run.companyId, run.agentId);
               await assertAgentRunSlotFree(claimTx, run);
+              await assertResourceSlotsFree(claimTx as unknown as Db, run, new Date());
             });
             await notifyChatRunMilestones(claimTx, { companyId: run.companyId, runId: run.id, issueId: issueId ?? undefined });
             const claimedRun = await claimTx.update(heartbeatRuns).set(claimValues).where(and(
@@ -2205,10 +2215,15 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
             confirmRunAdmissionStillOpen(claimedRun);
             return claimedRun;
           });
-        }).catch((error: unknown) => {
+        }).catch(async (error: unknown) => {
           if (error instanceof RunAdmissionClosedDuringClaim) return null;
           if (error instanceof AgentRunSlotsFull) {
             if (slots) slots.full = true;
+            return null;
+          }
+          if (error instanceof ResourceSlotsFull) {
+            await parkRunForResources(db, run, error);
+            if (slots) slots.resourceWait = true;
             return null;
           }
           throw error;
@@ -2970,7 +2985,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
       const dispatcher = await queuedRunDispatcherForAgent(agent, queuedRuns, dependencyReadiness, issueById);
 
       const claimedRuns: Array<typeof heartbeatRuns.$inferSelect> = [];
-      const slots = { full: false };
+      const slots: { full: boolean; resourceWait?: boolean } = { full: false };
       let claimAttempts = 0;
       const triedThisPass: string[] = [];
       for (let candidate = dispatcher.next(); candidate; candidate = dispatcher.next()) {
@@ -3013,6 +3028,11 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
         if (!claimed) {
           await start.release();
           if (slots.full) break;
+          // Waiting for a resource slot is not a failed claim: a freed slot dispatches again, so no backoff.
+          if (slots.resourceWait) {
+            slots.resourceWait = false;
+            continue;
+          }
           noteDeclinedAgedClaim(candidate, "claim_declined");
           backOffClaim(candidate, dispatcher.personRun(candidate), taskStamp);
           continue;

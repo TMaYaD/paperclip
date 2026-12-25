@@ -397,8 +397,10 @@ export function normalizeIssueExecutionPolicy(input: unknown): IssueExecutionPol
   const reviewPreset = parsed.data.reviewPreset;
   const authorizationPolicy = parsed.data.authorizationPolicy;
 
+  const resources = [...new Set(parsed.data.resources ?? [])];
+
   if (stages.length === 0 && !monitor && !reviewPreset && !authorizationPolicy
-    && parsed.data.maxReviewRounds == null && !parsed.data.requiredQualityReview) return null;
+    && parsed.data.maxReviewRounds == null && !parsed.data.requiredQualityReview && resources.length === 0) return null;
 
   return {
     mode: parsed.data.mode ?? "normal",
@@ -409,6 +411,7 @@ export function normalizeIssueExecutionPolicy(input: unknown): IssueExecutionPol
     ...(reviewPreset ? { reviewPreset } : {}),
     ...(authorizationPolicy ? { authorizationPolicy } : {}),
     ...(parsed.data.maxReviewRounds != null ? { maxReviewRounds: parsed.data.maxReviewRounds } : {}),
+    ...(resources.length > 0 ? { resources } : {}),
   };
 }
 
