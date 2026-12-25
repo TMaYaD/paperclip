@@ -8,7 +8,7 @@ import { isCommandTool } from "@/lib/transcriptPresentation";
 import { isTerminalRunStatus } from "@/components/task-chat/transcript-adapter";
 import { useTaskChatShimmer } from "./TaskChatShimmer";
 import { AgentQueueWait } from "@/components/AgentQueueWait";
-import { agentQueueWaitOf } from "@/lib/agent-queue-wait";
+import { queueWaitOf } from "@/lib/agent-queue-wait";
 import { WAITING_TO_START_LABEL, useWaitingToStart } from "./useWaitingToStart";
 
 /**
@@ -64,7 +64,7 @@ export function TaskChatLiveRunPill({
 }) {
   const active = !isTerminalRunStatus(status);
   const shimmer = useTaskChatShimmer("working");
-  const agentQueue = status === "queued" ? agentQueueWaitOf(execution) : null;
+  const agentQueue = status === "queued" ? queueWaitOf(execution) : null;
   // A specific server hold (maintenance, agent setup) names the wait instead of "Working".
   const holdLabel = status === "queued" && execution?.cause ? execution.label : null;
   // Past the startup grace period with no named hold, the turn says it waits.

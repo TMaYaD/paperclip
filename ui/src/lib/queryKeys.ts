@@ -739,6 +739,10 @@ export const queryKeys = {
     taskRecord: (companyId: string, issueId: string, viewerId: string | null, decisionId: string | null) =>
       ["decisions", companyId, "task-record", issueId, viewerId, decisionId] as const,
   },
+  resourceLimits: {
+    list: (companyId: string) => ["resource-limits", companyId] as const,
+    queue: (companyId: string, key: string) => ["resource-limits", companyId, "queue", key] as const,
+  },
   decisionQueues: {
     list: (companyId: string) => ["decision-queues", companyId] as const,
     items: (companyId: string, key: string) =>

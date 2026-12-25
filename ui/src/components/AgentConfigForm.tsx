@@ -390,6 +390,12 @@ function ConfigSections({ order, hidden, className, children }: {
 
 /* ---- Form ---- */
 
+/** Resource keys from a stored list or from the comma-separated text of the Resources field. */
+function resourceKeysOf(value: unknown): string[] {
+  const parts = Array.isArray(value) ? value : typeof value === "string" ? value.split(/[\s,]+/) : [];
+  return [...new Set(parts.filter((part): part is string => typeof part === "string").map(part => part.trim().toLowerCase()).filter(Boolean))];
+}
+
 export function AgentConfigForm(props: AgentConfigFormProps) {
   const { mode, adapterModels: externalModels } = props;
   const isCreate = mode === "create";
@@ -2606,6 +2612,15 @@ export function AgentConfigForm(props: AgentConfigFormProps) {
                   onCommit={(v) => mark("heartbeat", "maxConcurrentRuns", v)}
                   immediate
                   className={inputClass}
+                />
+              </Field>
+              <Field label="Resources" hint={help.resources}>
+                <DraftInput
+                  value={resourceKeysOf((runtimeOverlay ?? runtimeConfig).resources).join(", ")}
+                  onCommit={(v) => mark("runtime", "runtimeConfig", { ...(runtimeOverlay ?? runtimeConfig), resources: resourceKeysOf(v) })}
+                  immediate
+                  className={inputClass}
+                  placeholder="build-machine, licence-seat"
                 />
               </Field>
               <div className="rounded-md border border-border/70 px-3 py-2">
