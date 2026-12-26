@@ -85,7 +85,9 @@ to any prelaunch warm-up your host uses.
 `paperclipai runtime setup pi` and `paperclipai runtime setup kimi` install inside
 the active payload, so a new payload starts without them. After each install,
 `deploy.sh` runs setup again for whichever of the two the previous payload had,
-before it restarts the service. This downloads the runtime again. If setup fails,
+before it restarts the service. It first copies the runtime from the previous payload.
+Setup verifies that copy against the new release's pins and uses it if it matches.
+If not, the script removes the copy and setup downloads the runtime again. If setup fails,
 the script logs a warning and the deploy continues; run the command by hand to
 recover. The script never installs a runtime that you have not set up yourself.
 
