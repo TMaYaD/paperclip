@@ -180,6 +180,9 @@ export default defineConfig({
       NODE_ENV: "test",
       PAPERCLIP_E2E_BUILD_UI: SKIP_UI_BUILD ? "0" : "1",
       PAPERCLIP_UI_DEV_MIDDLEWARE: "false",
+      // The default feed is live: its card can open over any page and change what
+      // a spec sees. Specs that need an announcement mock the API in the browser.
+      PAPERCLIP_ANNOUNCEMENTS_ENABLED: "false",
       HEARTBEAT_SCHEDULER_INTERVAL_MS: process.env.HEARTBEAT_SCHEDULER_INTERVAL_MS ?? "10000",
       NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --import=${path.resolve(import.meta.dirname, "fixtures/agent-chat-github.mjs")} --import=${path.resolve(import.meta.dirname, "fixtures/ai-connection-provider.mjs")}`,
       PORT: String(PORT),
