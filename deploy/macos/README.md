@@ -80,6 +80,15 @@ The first compile is CPU-heavy. Use `build_when: "idle"` to run it in a quiet
 window. A new or rebuilt daemon binary is scanned on first launch, so add it
 to any prelaunch warm-up your host uses.
 
+### Agent runtimes
+
+`paperclipai runtime setup pi` and `paperclipai runtime setup kimi` install inside
+the active payload, so a new payload starts without them. After each install,
+`deploy.sh` runs setup again for whichever of the two the previous payload had,
+before it restarts the service. This downloads the runtime again. If setup fails,
+the script logs a warning and the deploy continues; run the command by hand to
+recover. The script never installs a runtime that you have not set up yourself.
+
 Pause monitoring with `sudo launchctl bootout system/ing.paperclip.gitmon`.
 Reload the installed plist after configuration changes. Review the instance's
 `gitmon.log` and `gitmon.err.log` for deployment results.
