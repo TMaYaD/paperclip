@@ -13,6 +13,7 @@ import {
   Boxes,
   Repeat,
   Layers,
+  Gauge,
   GitBranch,
   Package,
   Settings,
@@ -220,6 +221,7 @@ export function Sidebar() {
           {showApps ? <SidebarNavItem to="/apps" label="Plugins" icon={Unplug} /> : null}
           <SidebarNavItem to="/timeline" label="Timeline" icon={GanttChartSquare} />
           <SidebarNavItem to="/costs" label="Costs" icon={DollarSign} />
+          <SidebarNavItem to="/limits" label="Limits" icon={Gauge} />
           {/* One entry — /audit merged into the rich Activity feed (PAP-16302). */}
           <SidebarNavItem to="/activity" label="Activity" icon={History} />
           <SidebarNavItem to="/activity/commentary" label="Commentary" icon={History} />

@@ -14,7 +14,6 @@ describe("audit navigation", () => {
     expect(auditSectionHref("commentary")).toBe("/activity/commentary");
     expect(auditSectionHref("runs")).toBe("/activity/runs");
     expect(auditSectionHref("costs")).toBe("/activity/costs");
-    expect(auditSectionHref("budgets")).toBe("/activity/budgets");
     expect(auditSectionHref("timeline")).toBe("/activity/timeline");
   });
 

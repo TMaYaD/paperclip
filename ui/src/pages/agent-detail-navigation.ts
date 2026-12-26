@@ -1,6 +1,6 @@
 import { auditSectionHref, type AuditSection } from "./audit/audit-navigation";
 
-export type AgentAuditView = Extract<AuditSection, "activity" | "runs" | "costs" | "budgets">;
+export type AgentAuditView = Extract<AuditSection, "activity" | "runs" | "costs"> | "budgets";
 
 export type AgentDetailView =
   | "overview"

@@ -1,8 +1,7 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import type { BudgetIncident } from "@paperclipai/shared";
 import { expect, userEvent, within, waitFor } from "storybook/test";
-import type { ComponentProps } from "react";
-import { Costs } from "@/pages/Costs";
+import { BudgetsPanel } from "@/pages/BudgetsPanel";
 import {
   prepareFixtureApi,
   type FixtureState,
@@ -30,14 +29,11 @@ const incident: BudgetIncident = {
 };
 
 let currentIncident: BudgetIncident;
-function BudgetHost(props: NonNullable<ComponentProps<typeof Costs>>) {
-  return <Costs {...props} />;
-}
 const meta = {
   id: "feature-budget-resolution",
   title: "Oversight and operation/Costs and budgets/Resolve a budget incident",
-  component: BudgetHost,
-  args: { embedded: true, initialTab: "budgets", lockTab: true },
+  component: BudgetsPanel,
+  args: { companyId: "company-storybook" },
   parameters: { layout: "padded",
     paperclip: {
       "capabilities": [
@@ -46,7 +42,7 @@ const meta = {
       "status": "current",
       "implementation": "production",
       "boundary": "fixtures",
-      "notes": "Shipped Costs budget tab with empty/read failures, invalid amount, raise-and-resume, keep-paused and write failure/pending. Fixture incident transitions only; real overlapping holds and hard stops remain separate. The upstream budget UI distinguishes soft warnings from hard stops; hard incidents retain raise-and-resume and keep-paused controls."
+      "notes": "Shipped Limits budgets tab with empty/read failures, invalid amount, raise-and-resume, keep-paused and write failure/pending. Fixture incident transitions only; real overlapping holds and hard stops remain separate. The upstream budget UI distinguishes soft warnings from hard stops; hard incidents retain raise-and-resume and keep-paused controls."
     },
   },
   beforeEach: ({ parameters }) => {
@@ -85,7 +81,7 @@ const meta = {
       parameters.fixtureState as FixtureState,
     ).cleanup;
   },
-} satisfies Meta<typeof BudgetHost>;
+} satisfies Meta<typeof BudgetsPanel>;
 export default meta;
 type Story = StoryObj<typeof meta>;
 export const DecisionRequired: Story = {

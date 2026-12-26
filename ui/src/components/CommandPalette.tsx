@@ -30,6 +30,7 @@ import {
   LayoutDashboard,
   Inbox,
   DollarSign,
+  Gauge,
   History,
   SquarePen,
   FileCode2,
@@ -392,6 +393,10 @@ export function CommandPalette() {
           <CommandItem onSelect={() => go("/costs")}>
             <DollarSign className="mr-2 h-4 w-4" />
             Costs
+          </CommandItem>
+          <CommandItem onSelect={() => go("/limits")}>
+            <Gauge className="mr-2 h-4 w-4" />
+            Limits
           </CommandItem>
           <CommandItem onSelect={() => go("/activity")}>
             <History className="mr-2 h-4 w-4" />

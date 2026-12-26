@@ -67,7 +67,9 @@ it("requires source/company funding without clearing or funding the target incid
 });
 
 it("accepts the Budgets page the catalog guidance links, and the Costs page", () => {
+  expect(budgetPage("/RUN/limits/budgets")).toBe(true);
   expect(budgetPage("/RUN/activity/budgets")).toBe(true);
+  expect(budgetPage("/RUN/limits/concurrency")).toBe(false);
   expect(budgetPage("/RUN/activity/costs")).toBe(true);
   expect(budgetPage("/RUN/activity/runs")).toBe(false);
   expect(budgetPage("/RUN/activity/budgets/extra")).toBe(false);

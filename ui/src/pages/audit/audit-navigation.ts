@@ -1,4 +1,4 @@
-export type AuditSection = "activity" | "runs" | "costs" | "budgets" | "timeline" | "commentary";
+export type AuditSection = "activity" | "runs" | "costs" | "timeline" | "commentary";
 
 export const AUDIT_SECTIONS: ReadonlyArray<{
   value: AuditSection;
@@ -9,7 +9,6 @@ export const AUDIT_SECTIONS: ReadonlyArray<{
   { value: "runs", label: "Runs", href: "/activity/runs" },
   { value: "commentary", label: "Commentary", href: "/activity/commentary" },
   { value: "costs", label: "Costs", href: "/activity/costs" },
-  { value: "budgets", label: "Budgets", href: "/activity/budgets" },
   { value: "timeline", label: "Timeline", href: "/activity/timeline" },
 ];
 

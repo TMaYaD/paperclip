@@ -1,5 +1,6 @@
 import type { ExecutionAgentQueue, ExecutionProjection, ExecutionResourceQueue } from "@paperclipai/shared";
 import { agentDetailHref } from "../pages/agent-detail-navigation";
+import { limitsSectionHref } from "./limits-navigation";
 import { agentRouteRef } from "./utils";
 
 /** The server's explanation that a run waits for a free slot of its agent. */
@@ -31,7 +32,7 @@ export function agentQueueConfigureHref(queue: Pick<ExecutionAgentQueue, "agentI
 /** A queued run's wait for a slot: of its agent, or of a company resource limit. */
 export type QueueWait = ExecutionAgentQueue | ExecutionResourceQueue;
 
-export const RESOURCE_LIMITS_SETTINGS_PATH = "/company/settings/resource-limits";
+export const RESOURCE_LIMITS_PATH = limitsSectionHref("concurrency");
 
 export function isResourceQueueWait(queue: QueueWait): queue is ExecutionResourceQueue {
   return "resourceKey" in queue;
@@ -58,6 +59,6 @@ export function queueWaitParts(queue: QueueWait): [string, string, string] {
 /** Where the limit behind the wait is edited, and what the link is called. */
 export function queueWaitConfigure(queue: QueueWait): { href: string; label: string } {
   return isResourceQueueWait(queue)
-    ? { href: RESOURCE_LIMITS_SETTINGS_PATH, label: `Configure the ${queue.resourceName} resource limit` }
+    ? { href: RESOURCE_LIMITS_PATH, label: `Configure the ${queue.resourceName} resource limit` }
     : { href: agentQueueConfigureHref(queue), label: `Configure ${queue.agentName}'s concurrent run limit` };
 }

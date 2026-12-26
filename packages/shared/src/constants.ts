@@ -1812,6 +1812,7 @@ export const PLUGIN_RESERVED_COMPANY_ROUTE_SEGMENTS = [
   "goals",
   "approvals",
   "costs",
+  "limits",
   "activity",
   "inbox",
   "workspaces",

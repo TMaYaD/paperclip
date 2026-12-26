@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ResourceLimit, ResourceQueueEntry } from "@paperclipai/shared";
-import { ArrowDown, ArrowUp, Layers, Plus } from "lucide-react";
+import { ArrowDown, ArrowUp, Plus } from "lucide-react";
 import { agentsApi } from "../api/agents";
 import { resourceLimitsApi } from "../api/resourceLimits";
 import { Button } from "../components/ui/button";
@@ -9,7 +9,6 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "../components/ui/input";
 import { Label } from "../components/ui/label";
 import { Textarea } from "../components/ui/textarea";
-import { useBreadcrumbs } from "../context/BreadcrumbContext";
 import { useCompany } from "../context/CompanyContext";
 import { Link } from "../lib/router";
 import { queryKeys } from "../lib/queryKeys";
@@ -22,9 +21,9 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
 type Draft = { key: string; name: string; slots: string; description: string; prioritiserAgentId: string };
 const emptyDraft: Draft = { key: "", name: "", slots: "1", description: "", prioritiserAgentId: "" };
 
+/** The company's resource limits and their queues: Limits, Concurrency. */
 export function CompanyResourceLimits() {
-  const { selectedCompany, selectedCompanyId } = useCompany();
-  const { setBreadcrumbs } = useBreadcrumbs();
+  const { selectedCompanyId } = useCompany();
   const queryClient = useQueryClient();
   const companyId = selectedCompanyId ?? "";
   const [editing, setEditing] = useState<ResourceLimit | "new" | null>(null);
@@ -32,14 +31,6 @@ export function CompanyResourceLimits() {
   const [archiving, setArchiving] = useState<ResourceLimit | null>(null);
   const [openQueueKey, setOpenQueueKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    setBreadcrumbs([
-      { label: selectedCompany?.name ?? "Company", href: "/dashboard" },
-      { label: "Settings", href: "/company/settings" },
-      { label: "Resource limits" },
-    ]);
-  }, [setBreadcrumbs, selectedCompany?.name]);
 
   const limits = useQuery({ queryKey: queryKeys.resourceLimits.list(companyId),
     queryFn: () => resourceLimitsApi.list(companyId), enabled: Boolean(companyId) });
@@ -89,10 +80,7 @@ export function CompanyResourceLimits() {
   return (
     <div className="max-w-4xl space-y-6">
       <div className="flex items-center justify-between gap-4">
-        <div className="flex items-center gap-2">
-          <Layers className="h-5 w-5 text-muted-foreground" />
-          <h1 className="text-lg font-semibold">Resource limits</h1>
-        </div>
+        <h2 className="text-lg font-semibold">Shared resources</h2>
         <Button size="sm" onClick={() => openEditor("new")}><Plus className="size-4" />Add resource</Button>
       </div>
       <p className="text-sm text-muted-foreground">
