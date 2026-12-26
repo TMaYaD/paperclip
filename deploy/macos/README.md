@@ -144,7 +144,12 @@ pointing there. A failed or interrupted build keeps them, so a deploy that gitmo
 stops on a new push does not make the next attempt recompile the runner from
 scratch. Cargo locks that directory itself and records a unit only once it is
 complete, so a possible orphaned compiler cannot corrupt it. A forced clean build
-also empties it. Runtime/architecture changes also
+also empties it. Cargo decides what to recompile from file times, but a source archive
+gives every file its commit's time. The installer therefore records a digest and
+time for each file under `packages/paperclip-runner` in `cargo-sources.json`.
+Unchanged files keep their recorded time and changed files get the current time,
+so an install that changes no Rust input does not recompile the runner, and one
+that does never ships the previous code because its commit is older than the last build. Runtime/architecture changes also
 start a fresh workspace. Published npm installs are unaffected.
 
 Keep pnpm store settings stable across builds. If you customize `store-dir`, use
