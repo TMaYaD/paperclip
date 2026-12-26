@@ -671,4 +671,59 @@ describeEmbeddedPostgres("heartbeat queued-run claim isolation", () => {
       mockAdapterExecute.mockImplementation(async () => result);
     }
   }, 180_000);
+
+  // A run whose task is still executed by another agent's run: its claim is declined without an error.
+  async function insertRunBehindPredecessor(companyId: string, agentId: string) {
+    const userId = `task-owner-${randomUUID()}`;
+    await db.insert(authUsers).values({ id: userId, name: "Task owner", email: `${userId}@paperclip.test`,
+      createdAt: new Date(), updatedAt: new Date() });
+    await db.insert(companyMemberships).values({ companyId, principalType: "user", principalId: userId,
+      status: "active", membershipRole: "owner" });
+    const predecessorAgentId = randomUUID();
+    await db.insert(agents).values({ id: predecessorAgentId, companyId, name: "Previous Assignee", role: "engineer", status: "running",
+      adapterType: "codex_local", adapterConfig: {}, permissions: {}, runtimeConfig: {} });
+    const issueId = randomUUID();
+    const [predecessor] = await db.insert(heartbeatRuns).values({ companyId, agentId: predecessorAgentId, status: "running",
+      startedAt: new Date(), contextSnapshot: { issueId } }).returning();
+    await db.insert(issues).values({ id: issueId, companyId, title: "Reassigned task", status: "todo", assigneeAgentId: agentId,
+      responsibleUserId: userId, executionRunId: predecessor!.id });
+    const { runId } = await insertQueuedRun(companyId, agentId, { requestedByActorType: "user", requestedByActorId: userId,
+      payload: { manualUserWake: true, issueId } }, new Date());
+    await db.update(heartbeatRuns).set({ contextSnapshot: { issueId } }).where(sql`${heartbeatRuns.id} = ${runId}`);
+    return { runId };
+  }
+
+  it.each([
+    ["the agent starts no new work", async (companyId: string, agentId: string) => {
+      await db.insert(externalAgentHolds).values({ companyId, agentId, provider: "muse", assignmentId: randomUUID(),
+        bindingId: randomUUID(), bindingGeneration: 1, runId: randomUUID(), workerUnknown: true });
+      return insertClaimableRun(companyId, agentId);
+    }],
+    ["its claim is rejected for now", insertUnresolvableOwnerRun],
+    ["another run still executes its task", insertRunBehindPredecessor],
+  ] as Array<[string, (companyId: string, agentId: string) => Promise<{ runId: string }>]>)(
+    "starts the next waiting run when the one ahead cannot start because %s", async (_reason, insertHeldRun) => {
+      const { companyId, agentId: heldAgentId } = await insertAgent();
+      const runtimeConfig = { resources: ["builder"],
+        heartbeat: { enabled: true, intervalSec: 60, wakeOnDemand: true, maxConcurrentRuns: 1 } };
+      await db.update(agents).set({ runtimeConfig }).where(sql`${agents.id} = ${heldAgentId}`);
+      const nextAgentId = randomUUID();
+      await db.insert(agents).values({ id: nextAgentId, companyId, name: "Next Builder Agent", role: "engineer", status: "idle",
+        adapterType: "codex_local", adapterConfig: {}, permissions: {}, runtimeConfig });
+      const [resource] = await db.insert(resourceLimits).values({ companyId, key: "builder", name: "Build machine", slots: 1 }).returning();
+      const { runId: heldRunId } = await insertHeldRun(companyId, heldAgentId);
+      const { runId: nextRunId } = await insertClaimableRun(companyId, nextAgentId);
+      // Both took their place while the slot was busy, the held run first. The slot is free now.
+      await db.insert(resourceSlotClaims).values([heldRunId, nextRunId].map((runId, rank) =>
+        ({ companyId, resourceId: resource!.id, runId, state: "waiting", rank })));
+
+      // The first pass may offer the next run before the held one leaves the queue; dispatch then runs again.
+      await heartbeat.resumeQueuedRuns();
+      await heartbeat.resumeQueuedRuns();
+      await heartbeat.drainActiveRunExecutions();
+
+      expect(await runStatus(nextRunId)).toMatchObject({ status: "succeeded" });
+      expect(await runStatus(heldRunId)).toMatchObject({ status: "queued", errorCode: null });
+      expect(await db.select().from(resourceSlotClaims).where(sql`${resourceSlotClaims.runId} = ${heldRunId}`)).toEqual([]);
+    }, 60_000);
 });
