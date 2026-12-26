@@ -47,6 +47,7 @@ import { isCompletedOnboardingHandoffWake } from "../../../services/chat-complet
 import { isUnstartedTaskQuestionAnswer } from "../../../services/unstarted-task-question-answer.js";
 import { isVerifiedDependencyInteractionResponse } from "../../../services/queued-interaction-response.js";
 import { agentBlockingQuestionState } from "../../../services/blocked-question-answer.js";
+import { agentConnectionProviderSql } from "../../../services/subscription-window-gate.js";
 import { isHeartbeatWakeOnDemandEnabled } from "../../../services/heartbeat-policy.js";
 import { notifyChatRunMilestones } from "../../../services/chat-run-milestone-notifications.js";
 import { DELIVERY_QUEUES, notifyDeliveryWork } from "../../../services/delivery-work-notifications.js";
@@ -616,7 +617,8 @@ export function createPostgresRunDispatchAdapter(
   }
 
   // A provider wait belongs to the provider that created it. Reconsider it on
-  // the next sweep after an adapter change, including waits saved before restart.
+  // the next sweep after the agent's adapter or AI connection moves to another
+  // provider, including waits saved before restart. A wait with no provider keeps its time.
   // Promotion still passes the issue gates and the current provider's quota gate.
   function retryDuePredicate(now: Date) {
     return or(
@@ -628,12 +630,9 @@ export function createPostgresRunDispatchAdapter(
           select 1 from ${agents}
           where ${agents.id} = ${heartbeatRuns.agentId}
             and ${agents.companyId} = ${heartbeatRuns.companyId}
+            and ${heartbeatRuns.resultJson} -> 'subscriptionWindowWait' ->> 'provider' is not null
             and ${heartbeatRuns.resultJson} -> 'subscriptionWindowWait' ->> 'provider'
-              <> case ${agents.adapterType}
-                when 'codex_local' then 'openai'
-                when 'claude_local' then 'anthropic'
-                else ${agents.adapterType}
-              end
+              is distinct from (${agentConnectionProviderSql})
         )`,
       ),
     );

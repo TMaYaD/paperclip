@@ -19,11 +19,14 @@ export type SpendPolicy = Pick<typeof budgetPolicies.$inferSelect, "companyId" |
 /** The AI Connection a run executed under, as recorded at execution time. */
 const runConnectionId = sql`${heartbeatRuns.contextSnapshot}->'aiConnection'->>'connectionId'`;
 
-/** Provider of the local credentials an agent's harness uses (see
- * `localCredentialProviderForAdapter`), for runs with no managed connection. */
-const runLocalProvider = sql`(select case ${agents.adapterType}
+/** SQL form of `localCredentialProviderForAdapter`, over an `agents` row. */
+export const localCredentialProviderSql = sql`case ${agents.adapterType}
   when 'claude_local' then 'anthropic' when 'codex_local' then 'openai'
-  when 'gemini_local' then 'google' when 'grok_local' then 'xai' else null end
+  when 'gemini_local' then 'google' when 'grok_local' then 'xai' else null end`;
+
+/** Provider of the local credentials an agent's harness uses, for runs with no
+ * managed connection. */
+const runLocalProvider = sql`(select ${localCredentialProviderSql}
   from ${agents} where ${agents.id} = ${heartbeatRuns.agentId})`;
 
 /** Connection predicates for a filtered money budget. Usage is matched on the

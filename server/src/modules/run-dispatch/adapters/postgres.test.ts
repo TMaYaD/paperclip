@@ -1496,6 +1496,48 @@ describeEmbeddedPostgres("run-dispatch postgres adapter", () => {
       expect(duplicate.outcome).toBe("not_promoted");
     });
 
+    // The gate records the provider of the connection the run uses, which a
+    // binding can set independently of the harness (MiniMax is an
+    // Anthropic-compatible gateway connection on a Pi or OpenCode agent).
+    const connection = { method: "subscription", connectionId: randomUUID(), grantId: randomUUID() };
+    it.each([
+      ["a gateway connection on Pi", "anthropic", "pi_local", { ...connection, mode: "shared", provider: "anthropic" }, false],
+      ["a personal connection on OpenCode", "anthropic", "opencode_local", { ...connection, mode: "delegated", provider: "anthropic" }, false],
+      ["a responsible user's connection on Pi", "openai", "pi_local", { mode: "responsible_user", method: "subscription", provider: "openai" }, false],
+      ["Gemini local credentials", "google", "gemini_local", null, false],
+      ["Grok local credentials", "xai", "grok_local", undefined, false],
+      ["a binding changed to another provider", "openai", "pi_local", { ...connection, mode: "shared", provider: "anthropic" }, true],
+      ["a binding that overrides the harness's provider", "anthropic", "claude_local", { ...connection, mode: "shared", provider: "openrouter" }, true],
+      ["a switch to a harness without one local provider", "openai", "pi_local", undefined, true],
+      ["a switch to a connection pool", "openai", "codex_local", { mode: "router", connectionId: connection.connectionId }, true],
+    ])("compares a saved wait with the run's own connection: %s", async (_name, provider, adapterType, aiConnection, due) => {
+      const { companyId, agentId } = await seedCompanyAndAgent();
+      const issueId = randomUUID();
+      const runId = randomUUID();
+      const now = new Date();
+      await seedIssue({ companyId, issueId, status: "in_progress", assigneeAgentId: agentId });
+      await seedScheduledRetryRun({ runId, companyId, agentId, issueId, now });
+      await db.update(issues).set({ executionRunId: runId }).where(eq(issues.id, issueId));
+      await db.update(agents).set({
+        adapterType,
+        runtimeConfig: { heartbeat: { wakeOnDemand: true, maxConcurrentRuns: 1 }, ...(aiConnection === undefined ? {} : { aiConnection }) },
+      }).where(eq(agents.id, agentId));
+      const resumeAt = new Date(now.getTime() + 2 * 60 * 60_000);
+      await db.update(heartbeatRuns).set({
+        scheduledRetryAt: resumeAt,
+        scheduledRetryReason: "subscription_window_wait",
+        resultJson: { subscriptionWindowWait: { provider } },
+      }).where(eq(heartbeatRuns.id, runId));
+      const adapter = createPostgresRunDispatchAdapter(db);
+      const listed = await adapter.listDueRetries({ now, cutoff: null, limit: 50 });
+      expect(listed.map((run) => run.runId)).toEqual(due ? [runId] : []);
+      expect((await adapter.promoteOrCancelDueRetry({ runId, companyId, now })).outcome).toBe(due ? "promoted" : "not_promoted");
+      if (!due) {
+        // The wait still ends at its own time.
+        expect((await adapter.promoteOrCancelDueRetry({ runId, companyId, now: resumeAt })).outcome).toBe("promoted");
+      }
+    });
+
     it("rechecks the provider after listing a stale wait", async () => {
       const { companyId, agentId } = await seedCompanyAndAgent();
       const issueId = randomUUID();

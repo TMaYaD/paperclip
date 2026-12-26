@@ -151,12 +151,17 @@ describeEmbeddedPostgres("heartbeat subscription window wait", () => {
   let heartbeat!: ReturnType<typeof heartbeatService>;
   let tempDb: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>> | null = null;
   let currentQuota: ProviderQuotaResult[] = quotaResults({ fiveHourUsedPercent: 0 });
+  const GATEWAY_CONNECTION_ID = randomUUID();
+  const gatewayQuota: ProviderQuotaResult = { ...quotaResults({ fiveHourUsedPercent: 95 })[0]!, provider: "anthropic" };
 
   beforeAll(async () => {
     tempDb = await startEmbeddedPostgresTestDatabase("paperclip-heartbeat-subscription-window-");
     db = createDb(tempDb.connectionString);
+    // Local keys read the matching provider; the one managed connection is a gateway account.
     const gate = subscriptionWindowGateService(db, {
-      readQuotaSnapshot: async () => ({ results: currentQuota, fetchedAt: new Date() }),
+      readConnectionUsage: async (_companyId, key) => key === GATEWAY_CONNECTION_ID
+        ? gatewayQuota
+        : currentQuota.find((row) => `local:${row.provider}` === key) ?? null,
     });
     heartbeat = heartbeatService(db, {
       runtimeEnv: { ...process.env, PAPERCLIP_IN_WORKTREE: "false" },
@@ -350,6 +355,34 @@ describeEmbeddedPostgres("heartbeat subscription window wait", () => {
       }, 60_000)).toBe(true);
     }
   }, 90_000);
+
+  it.each(["pi_local", "opencode_local"])("leaves a MiniMax quota wait on %s alone until its window resets", async (adapterType) => {
+    const { companyId, agentId, issueId } = await seedCompanyAgentAndIssue();
+    // MiniMax is an Anthropic-compatible gateway, so its connection's provider is "anthropic".
+    await db.update(agents).set({
+      adapterType,
+      runtimeConfig: {
+        heartbeat: { wakeOnDemand: true, maxConcurrentRuns: 1 },
+        aiConnection: { mode: "shared", provider: "anthropic", method: "subscription", connectionId: GATEWAY_CONNECTION_ID, grantId: randomUUID() },
+      },
+    }).where(eq(agents.id, agentId));
+    await db.insert(budgetPolicies).values({
+      companyId, scopeType: "company", scopeId: companyId, metric: "subscription_percent",
+      windowKind: "provider_session", provider: "anthropic", connectionFilter: GATEWAY_CONNECTION_ID, amount: 80,
+    });
+    const { runId } = await seedQueuedRun({ companyId, agentId, issueId, invocationSource: "assignment" });
+    await heartbeat.resumeQueuedRuns();
+    expect(await waitForCondition(async () => (await readRun(runId))?.status === "scheduled_retry")).toBe(true);
+
+    for (let sweep = 0; sweep < 3; sweep += 1) {
+      expect((await heartbeat.promoteDueScheduledRetries()).runIds).not.toContain(runId);
+      await heartbeat.resumeQueuedRuns();
+    }
+    const run = await readRun(runId);
+    expect(run).toMatchObject({ status: "scheduled_retry", scheduledRetryAttempt: 1 });
+    expect(run?.scheduledRetryAt?.toISOString()).toBe(SATURATED_SESSION_RESUME);
+    expect(mockAdapterExecute).not.toHaveBeenCalled();
+  });
 
   it("defers an assignment run to the window reset instead of cancelling it", async () => {
     const { companyId, agentId, issueId } = await seedCompanyAgentAndIssue();
