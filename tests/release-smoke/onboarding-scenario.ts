@@ -11,12 +11,16 @@ async function getJson<T>(page: Page, url: string): Promise<T> {
 const ONBOARDING_DRAFT_STORAGE_KEY = "paperclip-onboarding-state";
 
 async function openOnboarding(page: Page) {
+  // The home page opens the wizard by itself when the selected company has no
+  // agent, and an open wizard saves its draft again on every change. Clear the
+  // draft from a page that does not run the app, so nothing can write it back.
+  await page.goto("/api/health");
   await page.evaluate((key) => {
     window.localStorage.removeItem(key);
   }, ONBOARDING_DRAFT_STORAGE_KEY);
   await page.goto("/onboarding");
 
-  const orgNameField = page.getByRole("textbox");
+  const orgNameField = page.locator("#onboarding-company-name");
   await expect(orgNameField).toBeVisible({ timeout: 20_000 });
   return orgNameField;
 }
