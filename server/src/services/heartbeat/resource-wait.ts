@@ -1,5 +1,5 @@
 import { heartbeatRuns, resourceSlotClaims, type Db } from "@paperclipai/db";
-import { and, eq, notInArray, sql } from "drizzle-orm";
+import { and, eq, inArray, notInArray, sql } from "drizzle-orm";
 import { contendedPrioritisers, recordResourceWait, type ResourceSlotsFull } from "../../modules/resource-limits/index.js";
 import { notifyQueuedRunDispatch } from "../run-dispatch-notifications.js";
 
@@ -21,6 +21,26 @@ export async function parkRunForResources(db: Db, run: RefusedRun, refusal: Reso
       notInArray(resourceSlotClaims.resourceId, resourceIds))).limit(1);
     if (leaving) await notifyQueuedRunDispatch(tx, { companyId: run.companyId });
     return recordResourceWait(tx as unknown as Db, { companyId: run.companyId, runId: run.id, resourceIds });
+  });
+}
+
+/**
+ * These runs were offered a start and something other than a resource holds
+ * them (a budget, an unfinished predecessor, a paused provider). They leave
+ * every resource queue, because a waiting run that cannot start would keep a
+ * free slot from the runs behind it. A run takes a new place when its claim
+ * next reaches the resource gate and is refused. Dispatch is registered only
+ * when a run did leave a queue, so runs that stay held cause no more passes.
+ */
+export async function leaveResourceQueues(db: Db, companyId: string, runIds: string[]) {
+  if (runIds.length === 0) return;
+  const waiting = and(eq(resourceSlotClaims.companyId, companyId), inArray(resourceSlotClaims.runId, runIds),
+    eq(resourceSlotClaims.state, "waiting"));
+  const [leaving] = await db.select({ id: resourceSlotClaims.id }).from(resourceSlotClaims).where(waiting).limit(1);
+  if (!leaving) return;
+  await db.transaction(async (tx) => {
+    await notifyQueuedRunDispatch(tx, { companyId });
+    await tx.delete(resourceSlotClaims).where(waiting);
   });
 }
 

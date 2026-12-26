@@ -40,6 +40,13 @@ that refused it, and only there, so it cannot block a queue it would pass.
 The board shows it as "Waiting for <resource>" with its place in line
 (`ExecutionProjection.cause = "resource_at_capacity"`, `resourceQueue`).
 
+The gate is the last check of a claim, so a waiting run can later be held by
+something else: a budget, a provider quota, an unfinished run of the same task.
+When dispatch offers such a run and it cannot start for a reason other than the
+resource, it leaves every resource queue (`leaveResourceQueues`) and dispatch
+runs again for the runs behind it. It takes a new place, with a new arrival time
+and no rank, when a claim next reaches the gate and is refused.
+
 Order of the queue: the prioritiser's rank (ranked runs first), then task
 priority, then arrival.
 
@@ -118,8 +125,8 @@ resource shows "Waiting for <name>" with its place in line.
 
 - A run that needs several resources can move between their queues and lose
   its arrival place each time.
-- A waiter that another gate holds back while it stays `queued` (a temporary
-  budget hold) still counts as able to start. The liveness re-drive bounds the
-  delay.
+- A waiter that another gate holds back counts as able to start until dispatch
+  offers it and it leaves the queue. A run that is held only for a moment also
+  loses its arrival place and rank.
 - The prioritiser is not woken when a run leaves the queue or when only one
   run waits.

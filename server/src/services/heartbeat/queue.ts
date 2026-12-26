@@ -201,7 +201,7 @@ import { releaseProviderLimitWaits } from "./provider-limit-wait.js";
 import { dispatchForAgent, outsideAgentDispatch } from "../agent-start-lock.js";
 import { AgentRunSlotsFull, assertAgentRunSlotFree } from "./run-slot-admission.js";
 import { ResourceSlotsFull, assertResourceSlotsFree } from "../../modules/resource-limits/index.js";
-import { parkRunForResources, wakeResourcePrioritisers } from "./resource-wait.js";
+import { leaveResourceQueues, parkRunForResources, wakeResourcePrioritisers } from "./resource-wait.js";
 import {
   evaluateAgentInvokability,
   shouldCancelRunsForNonInvokableAgent,
@@ -2976,7 +2976,10 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
       const queuedRuns = await listQueuedRunCandidates(agentId, cutoff);
       forgetSettledClaimBackoffs(agentId, queuedRuns);
       if (queuedRuns.length === 0) return [];
-      if (queuedRuns.every(run => !run.startedAt) && !await canStartNewExternalBotWork(agent)) return [];
+      if (queuedRuns.every(run => !run.startedAt) && !await canStartNewExternalBotWork(agent)) {
+        await leaveResourceQueues(db, agent.companyId, queuedRuns.map(run => run.id));
+        return [];
+      }
 
       const dependencyReadiness = await listQueuedRunDependencyReadiness(agent.companyId, queuedRuns);
       const queuedIssueIds = [...new Set(queuedRuns.flatMap((run) => {
@@ -3006,7 +3009,10 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
           break;
         }
         const start = await reserveAutomaticRunStart(db, candidate, { personOrigin: dispatcher.personOrigin(candidate) });
-        if (start.held) continue;
+        if (start.held) {
+          await leaveResourceQueues(db, candidate.companyId, [candidate.id]);
+          continue;
+        }
         claimAttempts += 1;
         triedThisPass.push(candidate.id);
         const [queuedRun] = await db.select().from(heartbeatRuns).where(and(
@@ -3020,6 +3026,9 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
           claimed = await claimQueuedRun(queuedRun, companyAgents, deferredPostCommitEffects, deferredCancellations, slots);
         } catch (err) {
           await start.release();
+          if (isPermanentClaimRejection(err) || isDeferrableClaimRejection(err)) {
+            await leaveResourceQueues(db, candidate.companyId, [candidate.id]);
+          }
           if (isPermanentClaimRejection(err)) {
             rejectedClaims.push({ run: queuedRun, err });
             continue;
@@ -3041,6 +3050,8 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
             slots.resourceWait = false;
             continue;
           }
+          // A closing server declines every run; the next server claims it in its place.
+          if (!isRunAdmissionClosed()) await leaveResourceQueues(db, candidate.companyId, [candidate.id]);
           noteDeclinedAgedClaim(candidate, "claim_declined");
           backOffClaim(candidate, dispatcher.personRun(candidate), taskStamp);
           continue;
