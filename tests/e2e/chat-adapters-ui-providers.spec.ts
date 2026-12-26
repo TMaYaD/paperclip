@@ -164,17 +164,22 @@ test.describe("native chat adapter UI", () => {
   test("Slack: temporarily unavailable managed setup can retry in place", async ({ page }) => {
     const slack = PROVIDERS.find(provider => provider.provider === "slack")!;
     await installChatControlPlaneMock(page, slack, seed, { enableChatConnectors: true, managedSlack: true });
-    let available = false;
+    // The page also refetches these options by itself, for example when its live
+    // socket opens. Setup becomes available only after a real Retry click, so a
+    // background refetch cannot finish setup and remove the button first.
+    await page.addInitScript(() => {
+      document.addEventListener("click", event => {
+        const button = (event.target as Element | null)?.closest("button");
+        if (button?.textContent?.trim() === "Retry") document.documentElement.dataset.e2eRetryClicked = "true";
+      }, true);
+    });
     await page.route("**/chat-slack/setup-options", async route => {
-      if (available) return route.fallback();
+      if (await page.evaluate(() => document.documentElement.dataset.e2eRetryClicked === "true")) return route.fallback();
       await route.fulfill({ json: { managedAvailable: false, defaultMethod: "automatic", workspaces: [] } });
     });
     await page.goto(`/${seed.prefix}/apps/chat/connect?provider=slack&purpose=chat&resume=endpoint-slack`);
     await expect(page.getByText("Managed Slack setup is unavailable. Try again later.")).toBeVisible();
-    const retryButton = page.getByRole("button", { name: "Retry", exact: true });
-    await expect(retryButton).toBeEnabled();
-    available = true;
-    await retryButton.click();
+    await page.getByRole("button", { name: "Retry", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Send a message to your agent", exact: true })).toBeVisible();
   });
   test("Slack: own-app selection persists before provisioning", async ({ page }) => {
