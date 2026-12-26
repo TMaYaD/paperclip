@@ -4,7 +4,6 @@ import { createServer, type IncomingMessage, type Server as HttpServer } from "n
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
@@ -16,11 +15,9 @@ import {
 import { PaperclipError, paperclip } from "@paperclipai/shared/sdk";
 import { createApp } from "../app.js";
 import type { StorageService } from "../storage/types.js";
+import { buildBundledCli } from "./helpers/bundled-cli.js";
 
 const execFileAsync = promisify(execFile);
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const CLI_TSX_BIN = path.resolve(__dirname, "../../../cli/node_modules/.bin/tsx");
-const CLI_ENTRY = path.resolve(__dirname, "../../../cli/src/index.ts");
 
 const noopStorage: StorageService = {
   provider: "local_disk",
@@ -49,10 +46,12 @@ databaseSuite("Headless Paperclip full-stack E2E (createApp + SDK + pc CLI)", ()
   let server: HttpServer;
   let apiBase: string;
   let tempHomeDir: string;
+  let cli: Awaited<ReturnType<typeof buildBundledCli>>;
   let appShutdown: (() => Promise<void>) | undefined;
 
   beforeAll(async () => {
     tempHomeDir = await mkdtemp(path.join(os.tmpdir(), "pc-headless-e2e-"));
+    cli = await buildBundledCli();
     if (external) {
       db = createDb(external);
     } else {
@@ -91,6 +90,7 @@ databaseSuite("Headless Paperclip full-stack E2E (createApp + SDK + pc CLI)", ()
     await appShutdown?.();
     await db?.$client.end();
     await temporary?.cleanup();
+    await cli?.cleanup();
     if (tempHomeDir) {
       await rm(tempHomeDir, { recursive: true, force: true }).catch(() => {});
     }
@@ -315,7 +315,7 @@ databaseSuite("Headless Paperclip full-stack E2E (createApp + SDK + pc CLI)", ()
     };
 
     const runCli = async (args: string[]) => {
-      const { stdout } = await execFileAsync(CLI_TSX_BIN, [CLI_ENTRY, ...args], {
+      const { stdout } = await execFileAsync(process.execPath, [cli.entry, ...args], {
         env: cliEnv,
         timeout: 20_000,
       });
