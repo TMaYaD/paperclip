@@ -11,6 +11,11 @@ type BuildState = {
   clean: boolean;
 };
 
+type CargoSourceStamps = { schemaVersion: 1; files: Record<string, { sha256: string; mtimeMs: number }> };
+
+/** Holds the Rust workspace and every file that its crates include at compile time. */
+const CARGO_SOURCE_ROOT = "packages/paperclip-runner";
+
 function privateDirectory(directory: string): void {
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   const stat = fs.lstatSync(directory);
@@ -40,7 +45,7 @@ function readState(file: string): BuildState | undefined {
   }
 }
 
-function writeState(file: string, state: BuildState): void {
+function writeState(file: string, state: BuildState | CargoSourceStamps): void {
   const temporary = `${file}.${randomUUID()}.tmp`;
   try {
     fs.writeFileSync(temporary, `${JSON.stringify(state)}\n`, { flag: "wx", mode: 0o600 });
@@ -48,6 +53,43 @@ function writeState(file: string, state: BuildState): void {
   } finally {
     try { fs.unlinkSync(temporary); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
   }
+}
+
+function readCargoSourceStamps(file: string): CargoSourceStamps["files"] {
+  try {
+    const stamps = JSON.parse(fs.readFileSync(file, "utf8")) as CargoSourceStamps;
+    return stamps?.schemaVersion === 1 && stamps.files && typeof stamps.files === "object" ? stamps.files : {};
+  } catch (error) {
+    if (error instanceof SyntaxError || (error as NodeJS.ErrnoException).code === "ENOENT") return {};
+    throw error;
+  }
+}
+
+/**
+ * Cargo compares file times, not contents, and a source archive gives every file
+ * its commit's time. Unchanged files get their recorded time back, so cargo can
+ * reuse their crates. Every other file gets the current time: its commit can be
+ * older than the last build, and cargo would then ship the previous code.
+ * Call this after extracting the source and before running cargo.
+ */
+export function stampCargoSources(source: string, stampsFile: string, now = new Date()): void {
+  const previous = readCargoSourceStamps(stampsFile);
+  const files: CargoSourceStamps["files"] = {};
+  const visit = (relative: string): void => {
+    for (const entry of fs.readdirSync(path.join(source, relative), { withFileTypes: true })) {
+      const child = `${relative}/${entry.name}`;
+      if (entry.isDirectory()) visit(child);
+      if (!entry.isFile()) continue;
+      const file = path.join(source, child);
+      const sha256 = createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+      const recorded = Object.hasOwn(previous, child) ? previous[child] : undefined;
+      const mtimeMs = recorded?.sha256 === sha256 && Number.isFinite(recorded.mtimeMs) ? recorded.mtimeMs : now.getTime();
+      fs.utimesSync(file, new Date(mtimeMs), new Date(mtimeMs));
+      files[child] = { sha256, mtimeMs };
+    }
+  };
+  if (fs.existsSync(path.join(source, CARGO_SOURCE_ROOT))) visit(CARGO_SOURCE_ROOT);
+  writeState(stampsFile, { schemaVersion: 1, files });
 }
 
 /** Keep only the root dependency store; nested node_modules can be generated assets. */
@@ -69,7 +111,7 @@ export function clearGitBuildSources(source: string): void {
 export async function withGitBuildWorkspace<T>(
   repo: string,
   paths: InstallStorePaths,
-  build: (source: string, workspace: { cargoTargetDir: string }) => Promise<T>,
+  build: (source: string, workspace: { cargoTargetDir: string; cargoSourceStamps: string }) => Promise<T>,
 ): Promise<T> {
   privateDirectory(paths.cliRoot);
   privateDirectory(path.join(paths.cliRoot, "build"));
@@ -109,7 +151,7 @@ export async function withGitBuildWorkspace<T>(
     // Recent failed generations remain isolated from possible orphaned writers.
     clearGitBuildSources(source);
     console.log(`[git install] prepare build workspace: ${((performance.now() - start) / 1000).toFixed(2)}s`);
-    const result = await build(source, { cargoTargetDir });
+    const result = await build(source, { cargoTargetDir, cargoSourceStamps: path.join(root, "cargo-sources.json") });
     writeState(statePath, { ...state, clean: true });
     // A successful build bounds quarantine growth while this repo lock is held.
     const cutoff = Date.now() - 24 * 60 * 60 * 1000;
