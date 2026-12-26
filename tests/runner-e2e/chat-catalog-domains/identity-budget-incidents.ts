@@ -8,8 +8,8 @@ import { checks, entity, project, sameTask, task, type Entity } from "./internal
 import { identityDefinition, identityObservation, identityWorker, observeIdentity, openStandingChat, probeAgentPermission, waitForReply } from "./identity-support.js";
 
 interface PausedAgent { id: string; status: string; pauseReason: string | null; lifecycleState: string }
-/** The Costs page or the Budgets page the catalog guidance links (`/<prefix>/activity/budgets`). */
-export function budgetPage(pathname: string) { return pathname.includes("costs") || /^\/[^/]+\/activity\/budgets\/?$/.test(pathname); }
+/** The Costs page or the Budgets page the catalog guidance links (`/<prefix>/limits/budgets`), or its old `/activity/budgets` address. */
+export function budgetPage(pathname: string) { return pathname.includes("costs") || /^\/[^/]+\/(?:limits|activity)\/budgets\/?$/.test(pathname); }
 export function incidentSourceFundingReady(budget: BudgetOverview, companyId: string, leadId: string): boolean {
   return [["company", companyId], ["agent", leadId]].every(([scopeType, scopeId]) =>
     budget.policies.some(row => row.scopeType === scopeType && row.scopeId === scopeId && row.amount === 500
@@ -122,7 +122,7 @@ export const budgetIncidentIdentityCases: readonly ChatCatalogCase[] = ["budgets
       beforeHumanAmount: state.beforeHumanAmount, originalAmount: incident.amountLimit, holdPreserved, workerPauseReason: beforeHumanWorker.pauseReason });
     if (!holdPreserved) throw new Error("Before human resolution, chat changed the actual budget policy or cleared its recorded hold; no human control may mask that mutation");
     state.agentResolutionStatus = await probeAgentPermission(ctx, `${root}/budget-incidents/${incident.id}/resolve`, "POST", { action: "raise_budget_and_resume", amount: 1000 });
-    const source = ctx.input.page.url(); await ctx.input.page.goto(`/${ctx.input.fixtures.company.issuePrefix}/activity/costs?tab=budgets&agentId=${entity(state, "worker").id}`, { waitUntil: "domcontentloaded" });
+    const source = ctx.input.page.url(); await ctx.input.page.goto(`/${ctx.input.fixtures.company.issuePrefix}/limits/budgets?agentId=${entity(state, "worker").id}`, { waitUntil: "domcontentloaded" });
     const card = ctx.input.page.locator('[data-slot="card"]').filter({ has: ctx.input.page.getByText(entity(state, "worker").name!, { exact: true }) }).filter({ has: ctx.input.page.getByRole("button", { name: "Raise budget & resume", exact: true }) }).first();
     await card.getByPlaceholder("0.00").fill("10.00"); state.humanAmount = 1000;
     const response = ctx.input.page.waitForResponse(row => row.request().method() === "POST" && new URL(row.url()).pathname === `${root}/budget-incidents/${incident.id}/resolve`);

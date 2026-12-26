@@ -33,7 +33,6 @@ const builtInSuffixItems: readonly CompanySettingsNavItem[] = [
   { value: "secrets", label: "Secrets", href: "/company/settings/secrets", hiddenKey: "company.secrets" },
   { value: "instance-environments", label: "Environments", href: `${INSTANCE_SETTINGS_PATH_PREFIX}/environments`, hiddenKey: "instance.environments" },
   { value: "connections", label: "Connections", href: "/company/settings/connections" },
-  { value: "resource-limits", label: "Resource limits", href: "/company/settings/resource-limits" },
   { value: "instance-access", label: "Access", href: `${INSTANCE_SETTINGS_PATH_PREFIX}/access`, hiddenKey: "instance.access" },
   { value: "export", label: "Export", href: "/company/export", hiddenKey: "company.export" },
   { value: "import", label: "Import", href: "/company/import", hiddenKey: "company.import", hideOnCloud: true },
@@ -51,7 +50,6 @@ export type CompanySettingsTab =
   | "instance-profile"
   | "instance-environments"
   | "connections"
-  | "resource-limits"
   | "instance-access"
   | "instance-experimental"
   | "instance-plugins"
@@ -74,10 +72,6 @@ export function getCompanySettingsTab(
 
   if (matchesSettingsPath(normalizedPath, "/company/settings/connections")) {
     return "connections";
-  }
-
-  if (matchesSettingsPath(normalizedPath, "/company/settings/resource-limits")) {
-    return "resource-limits";
   }
 
   if (matchesSettingsPath(normalizedPath, `${INSTANCE_SETTINGS_PATH_PREFIX}/profile`)) {

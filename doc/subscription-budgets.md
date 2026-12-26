@@ -67,8 +67,8 @@ limit, or a `subscription_percent` rule as above. Edit by ID with `PATCH`;
 remove with `DELETE`. A connection rule that has already opened an incident is
 retired (amount 0, inactive) instead of deleted, so incidents keep their policy
 for audit; re-adding the same rule reactivates that row. The Costs page shows
-spend in the Connections tab and the rules under Budgets → Subscription budget
-rules and Connection budgets.
+spend in the Connections tab. The rules are under Limits → Budgets →
+Subscription budget rules and Connection budgets.
 
 Dispatch (`heartbeat/queue.ts`) resolves the run's account with
 `resolveRunConnection`: the binding's connection, the responsible user's

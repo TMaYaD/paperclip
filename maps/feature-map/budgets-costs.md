@@ -8,7 +8,7 @@ Operators inspect recorded spend and configure budget controls for the company, 
 
 Feature ID: `budgets-costs`.
 
-Implementation: [costs and budget host](../../ui/src/pages/Costs.tsx), [audit hub](../../ui/src/pages/audit/AuditHub.tsx).
+Implementation: [costs host](../../ui/src/pages/Costs.tsx), [budgets host](../../ui/src/pages/BudgetsPanel.tsx), [audit hub](../../ui/src/pages/audit/AuditHub.tsx).
 
 Agent access: [companion](../agent-access-map/budgets-costs.md).
 
@@ -30,7 +30,7 @@ that hold. See [accounting behavior](../../doc/prompt-injection-prevention.md).
 
 ### `cost-overview`
 
-Use Activity → Costs/Budgets in the streamlined shell, `/costs` in the production shell, or scoped project/agent budget panels.
+Use Activity → Costs in the streamlined shell or `/costs` in the production shell for spend. Use Limits → Budgets, or the scoped project/agent budget panels, for budgets.
 
 ### `budget-enforcement`
 

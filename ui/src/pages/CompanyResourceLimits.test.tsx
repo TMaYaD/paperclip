@@ -13,7 +13,6 @@ const api = vi.hoisted(() => ({ list: vi.fn(), create: vi.fn(), update: vi.fn(),
 vi.mock("../api/resourceLimits", () => ({ resourceLimitsApi: api }));
 vi.mock("../api/agents", () => ({ agentsApi: { list: vi.fn().mockResolvedValue([{ id: "agent-1", name: "Queue Keeper" }]) } }));
 vi.mock("../context/CompanyContext", () => ({ useCompany: () => ({ selectedCompanyId: "company-1", selectedCompany: { name: "Acme" } }) }));
-vi.mock("../context/BreadcrumbContext", () => ({ useBreadcrumbs: () => ({ setBreadcrumbs: vi.fn() }) }));
 vi.mock("../lib/router", () => ({ Link: ({ to, children }: { to: string; children: React.ReactNode }) => <a href={to}>{children}</a> }));
 
 const builder: ResourceLimit = {
@@ -88,7 +87,7 @@ describe("queue wait display", () => {
     const resourceQueue = { resourceKey: "build-machine", resourceName: "Build machine", slots: 1, heldCount: 1, position: 2, waitingCount: 3 };
     const wait = queueWaitOf({ cause: "resource_at_capacity", agentQueue: null, resourceQueue })!;
     expect(queueWaitParts(wait)).toEqual(["Waiting for Build machine", "1 slot", "2 of 3 in line"]);
-    expect(queueWaitConfigure(wait).href).toBe("/company/settings/resource-limits");
+    expect(queueWaitConfigure(wait).href).toBe("/limits/concurrency");
     expect(queueWaitOf({ cause: "agent_at_capacity", agentQueue: null, resourceQueue })).toBeNull();
   });
 });

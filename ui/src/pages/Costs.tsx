@@ -2,17 +2,17 @@ import { FastResponseHistory } from "../components/fast-responses/FastResponseHi
 import { DecisionHistory } from "../components/decision-models/DecisionHistory";
 import { SubscriptionCostCard, SubscriptionTokenUsage } from "../components/SubscriptionCostCard";
 import { subscriptionsApi } from "../api/subscriptions";
-import { useSearchParams } from "@/lib/router";
+import { Link, Navigate, useSearchParams } from "@/lib/router";
 import { CostEstimateLabel } from "../components/CostEstimateLabel";
+import { CostMetricTile } from "../components/CostMetricTile";
+import { ScopedAgentCostNotice } from "../components/ScopedAgentCostNotice";
 import { CostAmount } from "../components/CostAmount";
 import { CostByUserTable } from "../components/CostByUserTable";
 import { CostDataQualityNotice } from "../components/CostDataQualityNotice";
 import { AgentIdentity } from "@/components/AgentIdentity";
-import { useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type {
-  BudgetPolicySummary,
-  BudgetPolicyUpsertInput,
   CostByAgentModel,
   CostByBiller,
   CostByProviderModel,
@@ -24,13 +24,9 @@ import type {
 import { ArrowDownLeft, ArrowUpRight, ChevronDown, ChevronRight, Coins, DollarSign, ReceiptText } from "lucide-react";
 import { budgetsApi } from "../api/budgets";
 import { costsApi } from "../api/costs";
-import { agentsApi } from "../api/agents";
+import { BudgetIncidentCards } from "../components/BudgetIncidentCards";
 import { BillerSpendCard } from "../components/BillerSpendCard";
-import { BudgetIncidentCard } from "../components/BudgetIncidentCard";
-import { BudgetPolicyCard } from "../components/BudgetPolicyCard";
-import { ConnectionBudgets } from "../components/ConnectionBudgets";
 import { ConnectionSpendTable } from "../components/ConnectionSpendTable";
-import { SubscriptionWindowBudgets } from "../components/SubscriptionWindowBudgets";
 import { EmptyState } from "../components/EmptyState";
 import { FinanceBillerCard } from "../components/FinanceBillerCard";
 import { FinanceKindCard } from "../components/FinanceKindCard";
@@ -44,6 +40,7 @@ import { useBreadcrumbs } from "../context/BreadcrumbContext";
 import { useCompany } from "../context/CompanyContext";
 import { useDateRange, PRESET_KEYS, PRESET_LABELS } from "../hooks/useDateRange";
 import { retainQuotaWindows } from "../lib/quota-refresh";
+import { limitsSectionHref } from "../lib/limits-navigation";
 import { queryKeys } from "../lib/queryKeys";
 import { billingTypeDisplayName, cn, formatCents, formatTokens, providerDisplayName } from "../lib/utils";
 import { Button } from "@/components/ui/button";
@@ -51,16 +48,12 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
 const NO_COMPANY = "__none__";
-export type CostsMainTab = "overview" | "budgets" | "providers" | "billers" | "connections" | "finance" | "decisions" | "fast-responses";
+export type CostsMainTab = "overview" | "providers" | "billers" | "connections" | "finance" | "decisions" | "fast-responses";
 
 export interface CostsProps {
   /** Render inside Audit without a second page-level title or breadcrumb. */
   embedded?: boolean;
   initialTab?: CostsMainTab;
-  /** Pin the surface to one tab (used by Audit > Budgets). */
-  lockTab?: boolean;
-  /** Budgets is a peer Audit section, so omit it from the Costs sub-navigation. */
-  hideBudgetsTab?: boolean;
 }
 
 function currentWeekRange(): { from: string; to: string } {
@@ -96,33 +89,6 @@ function BillerTabLabel({ biller, rows }: { biller: string; rows: CostByBiller[]
   );
 }
 
-function MetricTile({
-  label,
-  value,
-  subtitle,
-  icon: Icon,
-}: {
-  label: string;
-  value: string;
-  subtitle: ReactNode;
-  icon: ComponentType<{ className?: string }>;
-}) {
-  return (
-    <Card className="block p-4">
-      <div className="flex items-center justify-between gap-3">
-        <div className="min-w-0">
-          <div className="text-(length:--text-micro) uppercase tracking-(--tracking-eyebrow) text-muted-foreground">{label}</div>
-          <div className="mt-2 text-2xl font-semibold tabular-nums">{value}</div>
-          <div className="mt-1 text-xs leading-5 text-muted-foreground">{subtitle}</div>
-        </div>
-        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-border">
-          <Icon className="h-4 w-4 text-muted-foreground" />
-        </div>
-      </div>
-    </Card>
-  );
-}
-
 function FinanceSummaryCard({
   debitCents,
   creditCents,
@@ -145,25 +111,25 @@ function FinanceSummaryCard({
         </CardDescription>
       </CardHeader>
       <CardContent className="grid gap-3 px-5 pb-5 pt-2 sm:grid-cols-2 xl:grid-cols-4">
-        <MetricTile
+        <CostMetricTile
           label="Debits"
           value={formatCents(debitCents)}
           subtitle={`${eventCount} total event${eventCount === 1 ? "" : "s"} in range`}
           icon={ArrowUpRight}
         />
-        <MetricTile
+        <CostMetricTile
           label="Credits"
           value={formatCents(creditCents)}
           subtitle="Refunds, offsets, and credit returns"
           icon={ArrowDownLeft}
         />
-        <MetricTile
+        <CostMetricTile
           label="Net"
           value={formatCents(netCents)}
           subtitle="Debit minus credit for the selected period"
           icon={ReceiptText}
         />
-        <MetricTile
+        <CostMetricTile
           label="Estimated"
           value={formatCents(estimatedDebitCents)}
           subtitle="Estimated debits that are not yet invoice-authoritative"
@@ -177,25 +143,15 @@ function FinanceSummaryCard({
 export function Costs({
   embedded = false,
   initialTab = "overview",
-  lockTab = false,
-  hideBudgetsTab = false,
 }: CostsProps = {}) {
   const { selectedCompanyId, selectedCompany } = useCompany();
   const { setBreadcrumbs } = useBreadcrumbs();
   const queryClient = useQueryClient();
 
   const [searchParams, setSearchParams] = useSearchParams();
-  const scopedAgentId = searchParams.get("agentId");
-  const { data: scopedAgent, error: scopedAgentError } = useQuery({
-    queryKey: [...queryKeys.agents.detail(scopedAgentId ?? NO_COMPANY), selectedCompanyId],
-    queryFn: () => agentsApi.get(scopedAgentId!, selectedCompanyId!),
-    enabled: Boolean(selectedCompanyId && scopedAgentId),
-  });
-  const museUsageUnavailable = scopedAgent?.adapterType === "paperclip_runner" && scopedAgent.adapterConfig.provider === "muse";
   const [mainTab, setMainTab] = useState<CostsMainTab>(initialTab);
   const [activeProvider, setActiveProvider] = useState("all");
   const [activeBiller, setActiveBiller] = useState("all");
-  const showSummaryChrome = !(embedded && lockTab && initialTab === "budgets");
 
   const {
     preset,
@@ -215,8 +171,8 @@ export function Costs({
 
   useEffect(() => {
     const tab = searchParams.get("tab");
-    setMainTab(!lockTab && tab && ["overview", "providers", "billers", "connections", "finance", "budgets", "decisions", "fast-responses"].includes(tab) ? tab as CostsMainTab : initialTab);
-  }, [initialTab, lockTab, searchParams]);
+    setMainTab(tab && ["overview", "providers", "billers", "connections", "finance", "decisions", "fast-responses"].includes(tab) ? tab as CostsMainTab : initialTab);
+  }, [initialTab, searchParams]);
 
   const [today, setToday] = useState(() => new Date().toDateString());
   const todayTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -249,7 +205,7 @@ export function Costs({
   const { data: subscriptions, error: subscriptionError } = useQuery({
     queryKey: subscriptionKey,
     queryFn: () => subscriptionsApi.report(companyId, from || undefined, to || undefined),
-    enabled: !!selectedCompanyId && customReady && showSummaryChrome,
+    enabled: !!selectedCompanyId && customReady,
     refetchInterval: 30_000,
   });
   const invalidateSubscriptions = () => { void queryClient.invalidateQueries({ queryKey: ["cost-subscriptions", companyId] }); };
@@ -257,47 +213,17 @@ export function Costs({
   const discoverSubscriptions = useMutation({ mutationFn: (id: string) => subscriptionsApi.refresh(id),
     onSuccess: (_data, id) => { void queryClient.invalidateQueries({ queryKey: ["cost-subscriptions", id] }); } });
   useEffect(() => {
-    if (!selectedCompanyId || !showSummaryChrome || !subscriptions?.canRefresh || discoveryCompany.current === selectedCompanyId) return;
+    if (!selectedCompanyId || !subscriptions?.canRefresh || discoveryCompany.current === selectedCompanyId) return;
     discoveryCompany.current = selectedCompanyId;
     discoverSubscriptions.mutate(selectedCompanyId);
-  }, [selectedCompanyId, showSummaryChrome, subscriptions?.canRefresh, discoverSubscriptions.mutate]);
+  }, [selectedCompanyId, subscriptions?.canRefresh, discoverSubscriptions.mutate]);
 
-  const { data: budgetData, isLoading: budgetLoading, error: budgetError } = useQuery({
+  const { data: budgetData, error: budgetError } = useQuery({
     queryKey: queryKeys.budgets.overview(companyId),
     queryFn: () => budgetsApi.overview(companyId),
     enabled: !!selectedCompanyId && customReady,
     refetchInterval: 30_000,
     staleTime: 5_000,
-  });
-
-  const invalidateBudgetViews = () => {
-    if (!selectedCompanyId) return;
-    queryClient.invalidateQueries({ queryKey: queryKeys.budgets.overview(selectedCompanyId) });
-    queryClient.invalidateQueries({ queryKey: queryKeys.dashboard(selectedCompanyId) });
-    queryClient.invalidateQueries({ queryKey: queryKeys.agents.list(selectedCompanyId) });
-    queryClient.invalidateQueries({ queryKey: queryKeys.projects.all(selectedCompanyId) });
-  };
-
-  const policyMutation = useMutation({
-    mutationFn: ({ summary, changes }: {
-      summary: BudgetPolicySummary;
-      changes: Partial<Pick<BudgetPolicySummary, "amount" | "reservationCents" | "unpricedUsagePolicy" | "isActive">>;
-    }) => budgetsApi.upsertPolicy(companyId, {
-      scopeType: summary.scopeType,
-      scopeId: summary.scopeId,
-      metric: summary.metric,
-      windowKind: summary.windowKind,
-      // Connection rules are separate rows; keep the edit on this rule.
-      ...(summary.connectionFilter ? { connectionFilter: summary.connectionFilter } : {}),
-      ...changes,
-    }),
-    onSuccess: invalidateBudgetViews,
-  });
-
-  const incidentMutation = useMutation({
-    mutationFn: (input: { incidentId: string; action: "keep_paused" | "raise_budget_and_resume"; amount?: number }) =>
-      budgetsApi.resolveIncident(companyId, input.incidentId, input),
-    onSuccess: invalidateBudgetViews,
   });
 
   const { data: spendData, isLoading: spendLoading, error: spendError } = useQuery({
@@ -311,14 +237,14 @@ export function Costs({
       ]);
       return { summary, byAgent, byProject, byAgentModel };
     },
-    enabled: !!selectedCompanyId && customReady && showSummaryChrome,
+    enabled: !!selectedCompanyId && customReady,
     refetchInterval: 30_000,
   });
 
   const { data: userSpendData, error: userSpendError } = useQuery({
     queryKey: [...queryKeys.costs(companyId, reportQueryFrom, reportQueryTo), "by-user"],
     queryFn: () => costsApi.byUser(companyId, from || undefined, to || undefined),
-    enabled: !!selectedCompanyId && customReady && showSummaryChrome && mainTab === "overview",
+    enabled: !!selectedCompanyId && customReady && mainTab === "overview",
     refetchInterval: 30_000,
   });
 
@@ -338,7 +264,7 @@ export function Costs({
       ]);
       return { summary, byBiller, byKind, events };
     },
-    enabled: !!selectedCompanyId && customReady && showSummaryChrome,
+    enabled: !!selectedCompanyId && customReady,
     refetchInterval: 30_000,
   });
 
@@ -383,14 +309,6 @@ export function Costs({
     enabled: !!selectedCompanyId && customReady && mainTab === "connections",
     refetchInterval: 30_000,
     staleTime: 10_000,
-  });
-
-  // Budget editors list every connection and each harness's local credentials.
-  const { data: budgetConnectionData } = useQuery({
-    queryKey: queryKeys.usageByConnection(companyId),
-    queryFn: () => costsApi.byConnection(companyId),
-    enabled: !!selectedCompanyId && mainTab === "budgets",
-    staleTime: 30_000,
   });
 
   const { data: billerData, error: billerError } = useQuery({
@@ -611,24 +529,17 @@ export function Costs({
   }, [byBiller]);
 
   const topFinanceEvents = (financeData?.events ?? []) as FinanceEvent[];
-  const budgetPolicies = budgetData?.policies ?? [];
   const activeBudgetIncidents = budgetData?.activeIncidents ?? [];
-  const subscriptionBudgetPolicies = useMemo(
-    () => budgetPolicies.filter((policy) => policy.metric === "subscription_percent"),
-    [budgetPolicies],
-  );
-  const budgetPoliciesByScope = useMemo(() => {
-    // Connection rules have their own section.
-    const billed = budgetPolicies.filter((policy) => policy.metric !== "subscription_percent" && !policy.connectionFilter);
-    return {
-      company: billed.filter((policy) => policy.scopeType === "company"),
-      agent: billed.filter((policy) => policy.scopeType === "agent"),
-      project: billed.filter((policy) => policy.scopeType === "project"),
-    };
-  }, [budgetPolicies]);
 
   if (!selectedCompanyId) {
     return <EmptyState icon={DollarSign} message="Select an organization to view costs." />;
+  }
+
+  // Budgets moved to Limits; saved links to the old tab still open it.
+  if (searchParams.get("tab") === "budgets") {
+    const next = new URLSearchParams(searchParams);
+    next.delete("tab");
+    return <Navigate to={`${limitsSectionHref("budgets")}${next.size > 0 ? `?${next}` : ""}`} replace />;
   }
 
   const showCustomPrompt = preset === "custom" && !customReady;
@@ -636,124 +547,116 @@ export function Costs({
   const overviewError = !spendData && spendError;
   return (
     <div className="min-w-0 max-w-full space-y-6">
-      {scopedAgentError && (
-        <p role="alert" className="text-sm text-destructive">Could not load agent details. Totals below show recorded organization costs.</p>
-      )}
-      {museUsageUnavailable && (
-        <p role="status" className="text-sm text-muted-foreground">
-          {scopedAgent.name}'s Muse activity has no reported usage or cost. Totals below show recorded organization charges only. Paperclip cannot enforce a Muse spend ceiling.
-        </p>
-      )}
-      {showSummaryChrome ? (
-        <div className="space-y-5">
-          <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
-            <div>
-              {embedded ? (
-                <h2 className="text-lg font-semibold text-foreground">Costs</h2>
-              ) : (
-                <h1 className="text-3xl font-semibold tracking-tight">Costs</h1>
-              )}
-            </div>
-
-            <div data-canonical-toolbar="cost-range" role="toolbar" aria-label="Cost date range" className="flex flex-wrap items-center gap-2">
-              {PRESET_KEYS.map((key) => (
-                <Button
-                  key={key}
-                  variant={preset === key ? "secondary" : "ghost"}
-                  size="sm"
-                  onClick={() => setPreset(key)}
-                  aria-pressed={preset === key}
-                >
-                  {PRESET_LABELS[key]}
-                </Button>
-              ))}
-            </div>
+      <ScopedAgentCostNotice />
+      <div className="space-y-5">
+        <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+          <div>
+            {embedded ? (
+              <h2 className="text-lg font-semibold text-foreground">Costs</h2>
+            ) : (
+              <h1 className="text-3xl font-semibold tracking-tight">Costs</h1>
+            )}
           </div>
 
-          {preset === "custom" ? (
-            <div data-canonical-toolbar="cost-dates" className="flex flex-wrap items-center gap-2 border border-border p-3">
-              <input
-                type="date"
-                value={customFrom}
-                onChange={(event) => setCustomFrom(event.target.value)}
-                className="h-9 rounded-md border border-input bg-background px-3 text-sm text-foreground"
-              />
-              <span className="text-sm text-muted-foreground">to</span>
-              <input
-                type="date"
-                value={customTo}
-                onChange={(event) => setCustomTo(event.target.value)}
-                className="h-9 rounded-md border border-input bg-background px-3 text-sm text-foreground"
-              />
-            </div>
-          ) : null}
-
-          {financeData?.summary.currencies?.some((row) => row.currency !== "USD") && (
-            <p role="status" className="text-sm text-muted-foreground">
-              Finance headline totals are USD only. Other currencies are listed separately; no exchange-rate conversion is applied.
-            </p>
-          )}
-          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
-            <MetricTile
-              label="API spend"
-              value={subscriptions ? subscriptions.api.unpricedEventCount === subscriptions.api.eventCount && subscriptions.api.eventCount > 0 ? "—" : formatCents(Number(subscriptions.api.costCents)) : "—"}
-              subtitle={subscriptions ? <div className="space-y-1">
-                <CostEstimateLabel eventCount={subscriptions.api.eventCount} estimatedEventCount={subscriptions.api.estimatedEventCount} />
-                <div><SubscriptionTokenUsage usage={subscriptions.api} /></div>
-              </div> : subscriptionError ? "API usage is unavailable" : "API usage is loading"}
-              icon={DollarSign}
-            />
-            <SubscriptionCostCard key={companyId} companyId={companyId} report={subscriptions} error={subscriptionError} onChanged={invalidateSubscriptions} />
-            <MetricTile
-              label="Budget"
-              value={activeBudgetIncidents.length > 0 ? String(activeBudgetIncidents.length) : (
-                spendData?.summary.budgetCents && spendData.summary.budgetCents > 0
-                  ? preset === "mtd" ? `${spendData.summary.utilizationPercent}%` : formatCents(spendData.summary.budgetCents)
-                  : "Open"
-              )}
-              subtitle={
-                activeBudgetIncidents.length > 0
-                  ? `${budgetData?.pausedAgentCount ?? 0} agents paused · ${budgetData?.pausedProjectCount ?? 0} projects paused`
-                  : spendData?.summary.budgetCents && spendData.summary.budgetCents > 0
-                    ? preset === "mtd" ? `${formatCents(spendData.summary.spendCents)} of ${formatCents(spendData.summary.budgetCents)} this month` : "Monthly limit"
-                    : "No monthly cap configured"
-              }
-              icon={Coins}
-            />
-            <MetricTile
-              label="Recorded charges"
-              value={financeData ? formatCents(financeData.summary.netCents) : "—"}
-              subtitle={financeData ? (
-                <>
-                  <span className="block whitespace-nowrap">{formatCents(financeData.summary.debitCents)} debits</span>
-                  <span className="block whitespace-nowrap">{formatCents(financeData.summary.creditCents)} credits</span>
-                </>
-              ) : "Financial data unavailable"}
-              icon={ReceiptText}
-            />
-            <MetricTile
-              label="Finance events"
-              value={financeData ? String(financeData.summary.eventCount) : "—"}
-              subtitle={financeData ? `${formatCents(financeData.summary.estimatedDebitCents)} estimated in range` : "Financial data unavailable"}
-              icon={ArrowUpRight}
-            />
+          <div data-canonical-toolbar="cost-range" role="toolbar" aria-label="Cost date range" className="flex flex-wrap items-center gap-2">
+            {PRESET_KEYS.map((key) => (
+              <Button
+                key={key}
+                variant={preset === key ? "secondary" : "ghost"}
+                size="sm"
+                onClick={() => setPreset(key)}
+                aria-pressed={preset === key}
+              >
+                {PRESET_LABELS[key]}
+              </Button>
+            ))}
           </div>
-          {subscriptions && Number(subscriptions.subscription.costCents) > 0 && <p className="text-sm text-muted-foreground">Subscription accounts also have {formatCents(Number(subscriptions.subscription.costCents))} in recorded usage charges for this period, separate from monthly fees.</p>}
-          {subscriptions && subscriptions.unknown.eventCount > 0 && <p className="text-sm text-muted-foreground">Other billing usage: {formatTokens(subscriptions.unknown.inputTokens + subscriptions.unknown.cachedInputTokens + subscriptions.unknown.outputTokens)} tokens{Number(subscriptions.unknown.costCents) > 0 ? ` · ${formatCents(Number(subscriptions.unknown.costCents))} in recorded charges` : ""}, included in the inference ledger.</p>}
-          {subscriptionError && subscriptions && <p role="status" className="text-sm text-muted-foreground">Showing the last loaded API and subscription usage. Updates will resume automatically.</p>}
-          {discoverSubscriptions.error && <div role="status" className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
-            <p>Connected accounts could not be checked. Existing subscription estimates are still shown.</p>
-            {subscriptions?.canRefresh && <Button variant="outline" size="sm" disabled={discoverSubscriptions.isPending}
-              onClick={() => discoverSubscriptions.mutate(companyId)}>Retry account check</Button>}
-          </div>}
-          {mainTab === "overview" && spendData && (spendData.summary.unpricedEventCount > 0 || spendData.summary.pendingRunCount > 0 || (spendData.summary.unknownBillingEventCount ?? 0) > 0) && (
-            <CostDataQualityNotice key={`${companyId}:${reportQueryFrom}:${reportQueryTo}`} companyId={companyId}
-              from={from || undefined} to={to || undefined} reportKey={queryKeys.costs(companyId, reportQueryFrom, reportQueryTo)}
-              unpricedCount={spendData.summary.unpricedEventCount} pendingCount={spendData.summary.pendingRunCount}
-              unknownBillingCount={spendData.summary.unknownBillingEventCount ?? 0} />
-          )}
         </div>
-      ) : null}
+
+        {preset === "custom" ? (
+          <div data-canonical-toolbar="cost-dates" className="flex flex-wrap items-center gap-2 border border-border p-3">
+            <input
+              type="date"
+              value={customFrom}
+              onChange={(event) => setCustomFrom(event.target.value)}
+              className="h-9 rounded-md border border-input bg-background px-3 text-sm text-foreground"
+            />
+            <span className="text-sm text-muted-foreground">to</span>
+            <input
+              type="date"
+              value={customTo}
+              onChange={(event) => setCustomTo(event.target.value)}
+              className="h-9 rounded-md border border-input bg-background px-3 text-sm text-foreground"
+            />
+          </div>
+        ) : null}
+
+        {financeData?.summary.currencies?.some((row) => row.currency !== "USD") && (
+          <p role="status" className="text-sm text-muted-foreground">
+            Finance headline totals are USD only. Other currencies are listed separately; no exchange-rate conversion is applied.
+          </p>
+        )}
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
+          <CostMetricTile
+            label="API spend"
+            value={subscriptions ? subscriptions.api.unpricedEventCount === subscriptions.api.eventCount && subscriptions.api.eventCount > 0 ? "—" : formatCents(Number(subscriptions.api.costCents)) : "—"}
+            subtitle={subscriptions ? <div className="space-y-1">
+              <CostEstimateLabel eventCount={subscriptions.api.eventCount} estimatedEventCount={subscriptions.api.estimatedEventCount} />
+              <div><SubscriptionTokenUsage usage={subscriptions.api} /></div>
+            </div> : subscriptionError ? "API usage is unavailable" : "API usage is loading"}
+            icon={DollarSign}
+          />
+          <SubscriptionCostCard key={companyId} companyId={companyId} report={subscriptions} error={subscriptionError} onChanged={invalidateSubscriptions} />
+          <CostMetricTile
+            label="Budget"
+            value={activeBudgetIncidents.length > 0 ? String(activeBudgetIncidents.length) : (
+              spendData?.summary.budgetCents && spendData.summary.budgetCents > 0
+                ? preset === "mtd" ? `${spendData.summary.utilizationPercent}%` : formatCents(spendData.summary.budgetCents)
+                : "Open"
+            )}
+            subtitle={<>
+              <span className="block">{activeBudgetIncidents.length > 0
+                ? `${budgetData?.pausedAgentCount ?? 0} agents paused · ${budgetData?.pausedProjectCount ?? 0} projects paused`
+                : spendData?.summary.budgetCents && spendData.summary.budgetCents > 0
+                  ? preset === "mtd" ? `${formatCents(spendData.summary.spendCents)} of ${formatCents(spendData.summary.budgetCents)} this month` : "Monthly limit"
+                  : "No monthly cap configured"}</span>
+              <Link to={limitsSectionHref("budgets")} className="underline underline-offset-2">Manage budgets</Link>
+            </>}
+            icon={Coins}
+          />
+          <CostMetricTile
+            label="Recorded charges"
+            value={financeData ? formatCents(financeData.summary.netCents) : "—"}
+            subtitle={financeData ? (
+              <>
+                <span className="block whitespace-nowrap">{formatCents(financeData.summary.debitCents)} debits</span>
+                <span className="block whitespace-nowrap">{formatCents(financeData.summary.creditCents)} credits</span>
+              </>
+            ) : "Financial data unavailable"}
+            icon={ReceiptText}
+          />
+          <CostMetricTile
+            label="Finance events"
+            value={financeData ? String(financeData.summary.eventCount) : "—"}
+            subtitle={financeData ? `${formatCents(financeData.summary.estimatedDebitCents)} estimated in range` : "Financial data unavailable"}
+            icon={ArrowUpRight}
+          />
+        </div>
+        {subscriptions && Number(subscriptions.subscription.costCents) > 0 && <p className="text-sm text-muted-foreground">Subscription accounts also have {formatCents(Number(subscriptions.subscription.costCents))} in recorded usage charges for this period, separate from monthly fees.</p>}
+        {subscriptions && subscriptions.unknown.eventCount > 0 && <p className="text-sm text-muted-foreground">Other billing usage: {formatTokens(subscriptions.unknown.inputTokens + subscriptions.unknown.cachedInputTokens + subscriptions.unknown.outputTokens)} tokens{Number(subscriptions.unknown.costCents) > 0 ? ` · ${formatCents(Number(subscriptions.unknown.costCents))} in recorded charges` : ""}, included in the inference ledger.</p>}
+        {subscriptionError && subscriptions && <p role="status" className="text-sm text-muted-foreground">Showing the last loaded API and subscription usage. Updates will resume automatically.</p>}
+        {discoverSubscriptions.error && <div role="status" className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+          <p>Connected accounts could not be checked. Existing subscription estimates are still shown.</p>
+          {subscriptions?.canRefresh && <Button variant="outline" size="sm" disabled={discoverSubscriptions.isPending}
+            onClick={() => discoverSubscriptions.mutate(companyId)}>Retry account check</Button>}
+        </div>}
+        {mainTab === "overview" && spendData && (spendData.summary.unpricedEventCount > 0 || spendData.summary.pendingRunCount > 0 || (spendData.summary.unknownBillingEventCount ?? 0) > 0) && (
+          <CostDataQualityNotice key={`${companyId}:${reportQueryFrom}:${reportQueryTo}`} companyId={companyId}
+            from={from || undefined} to={to || undefined} reportKey={queryKeys.costs(companyId, reportQueryFrom, reportQueryTo)}
+            unpricedCount={spendData.summary.unpricedEventCount} pendingCount={spendData.summary.pendingRunCount}
+            unknownBillingCount={spendData.summary.unknownBillingEventCount ?? 0} />
+        )}
+      </div>
 
       {budgetError && !budgetData ? (
         <p role="status" className="text-sm text-muted-foreground">
@@ -766,22 +669,18 @@ export function Costs({
         </p>
       ) : null}
 
-      {incidentMutation.error && <p role="alert" className="text-sm text-destructive">Could not update the budget. Check any pending runs or unpriced usage shown on this page, then try again.</p>}
       <Tabs className="min-w-0 max-w-full" value={mainTab} onValueChange={(value) => { setMainTab(value as typeof mainTab); setSearchParams(current => { const next = new URLSearchParams(current); next.set("tab", value); return next; }, { replace: true }); }}>
-        {!lockTab ? (
-          <div className="max-w-full overflow-x-auto pb-2">
-            <TabsList variant="line" className="justify-start">
-              <TabsTrigger value="overview">Overview</TabsTrigger>
-              {!hideBudgetsTab ? <TabsTrigger value="budgets">Budgets</TabsTrigger> : null}
-              <TabsTrigger value="providers">Providers</TabsTrigger>
-              <TabsTrigger value="billers">Billers</TabsTrigger>
-              <TabsTrigger value="connections">Connections</TabsTrigger>
-              <TabsTrigger value="finance">Finance</TabsTrigger>
-              <TabsTrigger value="decisions">Decisions</TabsTrigger>
-              <TabsTrigger value="fast-responses">Fast responses</TabsTrigger>
-            </TabsList>
-          </div>
-        ) : null}
+        <div className="max-w-full overflow-x-auto pb-2">
+          <TabsList variant="line" className="justify-start">
+            <TabsTrigger value="overview">Overview</TabsTrigger>
+            <TabsTrigger value="providers">Providers</TabsTrigger>
+            <TabsTrigger value="billers">Billers</TabsTrigger>
+            <TabsTrigger value="connections">Connections</TabsTrigger>
+            <TabsTrigger value="finance">Finance</TabsTrigger>
+            <TabsTrigger value="decisions">Decisions</TabsTrigger>
+            <TabsTrigger value="fast-responses">Fast responses</TabsTrigger>
+          </TabsList>
+        </div>
 
         <TabsContent value="fast-responses" className="mt-4 min-w-0 max-w-full">{showCustomPrompt ? <p className="text-sm text-muted-foreground">Select a start and end date to load data.</p> : <FastResponseHistory companyId={companyId} from={from} to={to} />}</TabsContent>
         <TabsContent value="decisions" className="mt-4 min-w-0 max-w-full">{showCustomPrompt ? <p className="text-sm text-muted-foreground">Select a start and end date to load data.</p> : <DecisionHistory companyId={companyId} from={from} to={to} />}</TabsContent>
@@ -918,22 +817,7 @@ export function Costs({
               </div>
 
               {activeBudgetIncidents.length > 0 ? (
-                <div className="grid gap-4 xl:grid-cols-2">
-                  {activeBudgetIncidents.slice(0, 2).map((incident) => (
-                    <BudgetIncidentCard
-                      key={incident.id}
-                      incident={incident}
-                      isMutating={incidentMutation.isPending}
-                      onKeepPaused={() => incidentMutation.mutate({ incidentId: incident.id, action: "keep_paused" })}
-                      onRaiseAndResume={(amount) =>
-                        incidentMutation.mutate({
-                          incidentId: incident.id,
-                          action: "raise_budget_and_resume",
-                          amount,
-                        })}
-                    />
-                  ))}
-                </div>
+                <BudgetIncidentCards companyId={companyId} incidents={activeBudgetIncidents.slice(0, 2)} />
               ) : null}
 
               {financeData ? (
@@ -949,167 +833,6 @@ export function Costs({
                   {financeLoading ? "Loading financial events…" : "Financial events could not be loaded. Please try again shortly."}
                 </p>
               )}
-            </>
-          )}
-        </TabsContent>
-
-        <TabsContent value="budgets" className="mt-4 min-w-0 max-w-full space-y-4">
-          {policyMutation.error && <p role="alert" className="text-sm text-destructive">Could not update the budget policy. Review your settings and try again.</p>}
-          {budgetLoading ? (
-            <PageSkeleton variant="costs" />
-          ) : budgetError && !budgetData ? null : (
-            <>
-              <Card className="border-border/70 bg-(image:--gradient-extract-2)">
-                <CardHeader className="px-5 pt-5 pb-3">
-                  <CardTitle className="text-base">Budget control plane</CardTitle>
-                  <CardDescription>
-                    Hard-stop spend limits for agents and projects, plus per-connection spend and subscription usage limits that hold only the runs on that connection.
-                  </CardDescription>
-                </CardHeader>
-                <CardContent className="grid gap-3 px-5 pb-5 pt-0 md:grid-cols-4">
-                  <MetricTile
-                    label="Active incidents"
-                    value={String(activeBudgetIncidents.length)}
-                    subtitle="Open soft or hard threshold crossings"
-                    icon={ReceiptText}
-                  />
-                  <MetricTile
-                    label="Pending approvals"
-                    value={String(budgetData?.pendingApprovalCount ?? 0)}
-                    subtitle="Budget override approvals awaiting board action"
-                    icon={ArrowUpRight}
-                  />
-                  <MetricTile
-                    label="Paused agents"
-                    value={String(budgetData?.pausedAgentCount ?? 0)}
-                    subtitle="Agent heartbeats blocked by budget"
-                    icon={Coins}
-                  />
-                  <MetricTile
-                    label="Paused projects"
-                    value={String(budgetData?.pausedProjectCount ?? 0)}
-                    subtitle="Project execution blocked by budget"
-                    icon={DollarSign}
-                  />
-                </CardContent>
-              </Card>
-
-              {activeBudgetIncidents.length > 0 ? (
-                <div className="space-y-3">
-                  <div>
-                    <h2 className="text-lg font-semibold">Active incidents</h2>
-                    <p className="text-sm text-muted-foreground">
-                      Raise the budget or keep a hard stop paused. Dismiss a warning when no action is needed.
-                    </p>
-                  </div>
-                  <div className="grid gap-4 xl:grid-cols-2">
-                    {activeBudgetIncidents.map((incident) => (
-                      <BudgetIncidentCard
-                        key={incident.id}
-                        incident={incident}
-                        isMutating={incidentMutation.isPending}
-                        onKeepPaused={() => incidentMutation.mutate({ incidentId: incident.id, action: "keep_paused" })}
-                        onRaiseAndResume={(amount) =>
-                          incidentMutation.mutate({
-                            incidentId: incident.id,
-                            action: "raise_budget_and_resume",
-                            amount,
-                          })}
-                      />
-                    ))}
-                  </div>
-                </div>
-              ) : null}
-
-              <SubscriptionWindowBudgets
-                policies={subscriptionBudgetPolicies}
-                connections={budgetConnectionData ?? []}
-                onSave={async (input, policyId) => {
-                  const data = { ...input, scopeType: "company" as const, scopeId: companyId, metric: "subscription_percent" as const };
-                  if (policyId) await budgetsApi.updatePolicy(companyId, policyId, data);
-                  else await budgetsApi.upsertPolicy(companyId, data);
-                  invalidateBudgetViews();
-                }}
-                onDelete={async (policyId) => {
-                  await budgetsApi.deletePolicy(companyId, policyId);
-                  invalidateBudgetViews();
-                }}
-                onActiveChange={async (rule, isActive) => {
-                  // Restate the saved rule so turning it on restores the same limit and window.
-                  await budgetsApi.updatePolicy(companyId, rule.policyId, {
-                    scopeType: rule.scopeType, scopeId: rule.scopeId, metric: "subscription_percent", windowKind: rule.windowKind,
-                    connectionFilter: rule.connectionFilter ?? null, amount: rule.configuredAmount ?? rule.amount,
-                    progressive: rule.progressive === true, pacePercent: rule.progressive ? rule.pacePercent ?? null : null, isActive,
-                    modelFilter: rule.modelFilter ?? null,
-                  });
-                  invalidateBudgetViews();
-                }}
-              />
-
-              <ConnectionBudgets
-                policies={budgetPolicies}
-                connections={budgetConnectionData ?? []}
-                onSave={async (input, policyId) => {
-                  const data = { ...input, scopeType: "company" as const, scopeId: companyId, metric: "billed_cents" as const, windowKind: "calendar_month_utc" as const };
-                  if (policyId) await budgetsApi.updatePolicy(companyId, policyId, data);
-                  else await budgetsApi.upsertPolicy(companyId, data);
-                  invalidateBudgetViews();
-                }}
-                onDelete={async (policyId) => {
-                  await budgetsApi.deletePolicy(companyId, policyId);
-                  invalidateBudgetViews();
-                }}
-                onActiveChange={async (rule, isActive) => {
-                  await budgetsApi.updatePolicy(companyId, rule.policyId, {
-                    scopeType: rule.scopeType, scopeId: rule.scopeId, metric: "billed_cents", windowKind: rule.windowKind,
-                    connectionFilter: rule.connectionFilter ?? null, amount: rule.configuredAmount ?? rule.amount, isActive,
-                  });
-                  invalidateBudgetViews();
-                }}
-              />
-
-              <div className="space-y-5">
-                {(["company", "agent", "project"] as const).map((scopeType) => {
-                  const rows = budgetPoliciesByScope[scopeType];
-                  if (rows.length === 0) return null;
-                  return (
-                    <section key={scopeType} className="space-y-3">
-                      <div>
-                        <h2 className="text-lg font-semibold capitalize">{scopeType === "company" ? "organization" : scopeType} budgets</h2>
-                        <p className="text-sm text-muted-foreground">
-                          {scopeType === "company"
-                            ? "Organization-wide monthly policy."
-                            : scopeType === "agent"
-                              ? "Recurring monthly spend policies for individual agents."
-                              : "Lifetime spend policies for execution-bound projects."}
-                        </p>
-                      </div>
-                      <div className="grid gap-4 xl:grid-cols-2">
-                        {rows.map((summary) => (
-                          <BudgetPolicyCard
-                            key={summary.policyId}
-                            summary={summary}
-                            onReservationChange={(reservationCents) => policyMutation.mutate({ summary, changes: { reservationCents } })}
-                            onUnpricedUsagePolicyChange={(unpricedUsagePolicy) => policyMutation.mutate({ summary, changes: { unpricedUsagePolicy } })}
-                            onActiveChange={(isActive) => policyMutation.mutate({ summary, changes: { isActive } })}
-                            isSaving={policyMutation.isPending}
-                            onSave={(amount) =>
-                              policyMutation.mutate({ summary, changes: { amount } })}
-                          />
-                        ))}
-                      </div>
-                    </section>
-                  );
-                })}
-
-                {budgetPolicies.length === 0 ? (
-                  <Card>
-                    <CardContent className="px-5 py-8 text-sm text-muted-foreground">
-                      No budget policies yet. Set agent and project budgets from their detail pages, or use the existing organization monthly budget control.
-                    </CardContent>
-                  </Card>
-                ) : null}
-              </div>
             </>
           )}
         </TabsContent>

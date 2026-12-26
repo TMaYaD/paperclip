@@ -106,14 +106,14 @@ function SubscriptionCostsStory({ unknownPrice = false, stale = false, costGaps 
       <PluginLauncherProvider>
         <Routes>
           <Route path="/:companyPrefix" element={<Layout />}>
-            <Route path="activity/costs" element={<Costs embedded hideBudgetsTab />} />
+            <Route path="activity/costs" element={<Costs embedded />} />
           </Route>
         </Routes>
         <ToastViewport />
       </PluginLauncherProvider>
     );
   }
-  return <><Costs embedded hideBudgetsTab /><ToastViewport /></>;
+  return <><Costs embedded /><ToastViewport /></>;
 }
 
 const meta = { id: "costs-subscriptions",
