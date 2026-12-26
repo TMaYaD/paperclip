@@ -1,4 +1,4 @@
-// Tests the Rust toolchain helpers in deploy.sh against a fake rustup served
+// Tests the deploy.sh helpers. The Rust toolchain ones run against a fake rustup served
 // from a local file:// URL. Nothing is downloaded and no real toolchain is
 // installed. Run with: node --test deploy/macos/deploy.test.mjs
 import assert from "node:assert/strict";
@@ -138,4 +138,51 @@ test("runner_binary_present reports the daemon, a missing daemon, and the skippe
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("sets up again only the payload-local runtimes that the previous payload had", () => {
+  const { root, toolchainFile } = fixture();
+  const vendor = "node_modules/@paperclipai/server/dist/vendor/paperclip-runner/provider-assets";
+  const cli = path.join(root, "paperclipai");
+  try {
+    mkdirSync(path.join(root, "old", vendor, "pi", "darwin-x64"), { recursive: true });
+    // An interrupted setup leaves only private staging, which is not a runtime.
+    mkdirSync(path.join(root, "old", vendor, "kimi", ".setup-private-x"), { recursive: true });
+    mkdirSync(path.join(root, "bare"), { recursive: true });
+    writeFileSync(cli, `#!/bin/sh\necho "$*" >> "${root}/calls"\n`);
+    chmodSync(cli, 0o755);
+    const result = runBash(root, toolchainFile, `
+PAPERCLIPAI="${cli}"
+restore_runtimes "$(payload_runtimes "${root}/bare")"
+restore_runtimes "$(payload_runtimes "${root}/old")"
+`);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(readFileSync(path.join(root, "calls"), "utf8"), "runtime setup pi\n");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a failed runtime setup warns, tries the next runtime and does not stop the deploy", () => {
+  const { root, toolchainFile } = fixture();
+  const cli = path.join(root, "paperclipai");
+  try {
+    writeFileSync(cli, '#!/bin/sh\n[ "$3" != pi ]\n');
+    chmodSync(cli, 0o755);
+    const result = runBash(root, toolchainFile, `PAPERCLIPAI="${cli}"\nrestore_runtimes "pi\nkimi"\necho continued`);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /warning: pi runtime setup failed/);
+    assert.match(result.stdout, /kimi runtime ready/);
+    assert.match(result.stdout, /continued/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("the deploy reads the old payload before installing and restores before restarting", () => {
+  const read = deployScript.indexOf("runtimes=$(payload_runtimes");
+  const install = deployScript.indexOf('until "$PAPERCLIPAI" install');
+  const restore = deployScript.indexOf('restore_runtimes "$runtimes"');
+  const restart = deployScript.lastIndexOf('log "restarting $DAEMON_LABEL"');
+  assert.ok(read > 0 && read < install && install < restore && restore < restart);
 });

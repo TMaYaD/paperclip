@@ -193,6 +193,38 @@ runner_binary_present() {
     [ -n "$(find "$bin" -name paperclip-runnerd -type f 2>/dev/null | head -1)" ]
 }
 
+# Pi and Kimi install inside the server package, so a new payload starts without
+# them. (Cursor and Antigravity use ~/.paperclip/runtimes, which deploys keep.)
+runtime_assets_dir() {
+  echo "$1/node_modules/@paperclipai/server/dist/vendor/paperclip-runner/provider-assets"
+}
+
+# Print the payload-local runtimes set up in the payload at $1, one per line.
+payload_runtimes() {
+  local assets provider
+  assets=$(runtime_assets_dir "$1")
+  for provider in pi kimi; do
+    # Setup publishes <provider>/<platform>; dot entries are its lock and staging.
+    if [ -n "$(find "$assets/$provider" -mindepth 1 -maxdepth 1 -type d ! -name '.*' 2>/dev/null | head -1)" ]; then
+      echo "$provider"
+    fi
+  done
+}
+
+# Set up each runtime in $1 (whitespace separated) again in the active payload.
+# The new release's own pins apply. A failure is logged and never blocks a deploy.
+restore_runtimes() {
+  local provider
+  for provider in $1; do
+    log "setting up the $provider runtime in the new payload"
+    if "$PAPERCLIPAI" runtime setup "$provider"; then
+      log "$provider runtime ready"
+    else
+      log "warning: $provider runtime setup failed; its agents cannot start until 'paperclipai runtime setup $provider' succeeds"
+    fi
+  done
+}
+
 cd "$REPO_ROOT"
 target_sha=$(git rev-parse HEAD)
 current_sha=$(installed_sha)
@@ -226,6 +258,9 @@ fi
 log "database backup"
 "$PAPERCLIPAI" db:backup --json 2>/dev/null | grep -E '"backupFile"' || log "warning: backup did not report a file"
 
+# Read before the install switches `current` to the new payload.
+runtimes=$(payload_runtimes "$PAPERCLIP_HOME/cli/current")
+
 attempt=1
 until "$PAPERCLIPAI" install --ref "$target_sha" --repo "$DEPLOY_REPO" --yes; do
   if [ "$attempt" -ge "$INSTALL_ATTEMPTS" ]; then
@@ -248,6 +283,8 @@ if [ "$BUILD_RUNNER" != off ] && [ -f "$RUNNER_TOOLCHAIN_FILE" ]; then
     log "warning: payload has no paperclip-runnerd; native Runner agents cannot start until a build with a Rust toolchain is installed"
   fi
 fi
+
+restore_runtimes "$runtimes"
 
 log "payload $target_sha installed; waiting for a quiet window to restart $DAEMON_LABEL"
 wait_for_quiet
