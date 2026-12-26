@@ -20,6 +20,14 @@ QUIET_MAX_WAIT="${PAPERCLIP_DEPLOY_QUIET_MAX_WAIT:-7200}"  # seconds; 0 = wait f
 HEALTH_TIMEOUT="${PAPERCLIP_DEPLOY_HEALTH_TIMEOUT:-240}"   # seconds after a restart
 INSTALL_ATTEMPTS="${PAPERCLIP_DEPLOY_INSTALL_ATTEMPTS:-3}"
 INSTALL_RETRY_DELAY="${PAPERCLIP_DEPLOY_INSTALL_RETRY_DELAY:-600}"
+WAIT_INTERVAL="${PAPERCLIP_DEPLOY_WAIT_INTERVAL:-10}"      # seconds between checks on a running deploy
+
+# gitmon stops this script on every push. The deploy itself therefore runs as a
+# worker in its own process group, which that signal does not reach. Only the
+# worker has this set: the revision it deploys, whatever the checkout moves to.
+WORKER_SHA="${PAPERCLIP_DEPLOY_WORKER_SHA:-}"
+unset PAPERCLIP_DEPLOY_WORKER_SHA
+WORKER_RECORD="$PAPERCLIP_HOME/cli/.deploy-worker"
 # processes that mean an agent turn is in flight (all local adapter lanes)
 AGENT_PROCESS_PATTERN="${PAPERCLIP_DEPLOY_AGENT_PATTERN:-claude-agent-acp|acpx-runtime-sidecar|codex-acp|claude --print|codex exec}"
 
@@ -32,7 +40,6 @@ AGENT_PROCESS_PATTERN="${PAPERCLIP_DEPLOY_AGENT_PATTERN:-claude-agent-acp|acpx-r
 #   require = a missing toolchain or runner binary blocks the deploy
 #   off     = never touch Rust; the payload ships without the runner
 BUILD_RUNNER="${PAPERCLIP_DEPLOY_BUILD_RUNNER:-auto}"
-RUNNER_TOOLCHAIN_FILE="$REPO_ROOT/packages/paperclip-runner/rust-toolchain.toml"
 export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
 export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
 RUSTUP_DIST="${PAPERCLIP_DEPLOY_RUSTUP_DIST:-https://static.rust-lang.org/rustup/dist}"
@@ -44,16 +51,61 @@ case "$BUILD_RUNNER" in
   *) echo "deploy: PAPERCLIP_DEPLOY_BUILD_RUNNER must be auto, require or off" >&2; exit 2 ;;
 esac
 
-# Block until gitmon restarts us. `sleep` runs in the background and we `wait`
-# on it so the TERM trap fires promptly instead of after the sleep.
+# End a deploy. The worker exits. Otherwise block until gitmon restarts us:
+# `sleep` runs in the background and we `wait` on it so the TERM trap fires
+# promptly instead of after the sleep.
 park() {
   log "$1"
+  [ -z "$WORKER_SHA" ] || exit 0
+  idle
+}
+idle() {
   while true; do
     sleep 3600 &
     wait $!
   done
 }
 trap 'log "stopping on signal"; exit 0' TERM INT
+
+# A process id alone can be reused, for example after a reboot.
+process_started() { LC_ALL=C TZ=UTC ps -o lstart= -p "$1" 2>/dev/null; }
+
+record_worker() {
+  mkdir -p "$(dirname "$WORKER_RECORD")"
+  printf '%s\n%s\n%s\n' "$$" "$(process_started "$$")" "$WORKER_SHA" > "$WORKER_RECORD.$$"
+  mv -f "$WORKER_RECORD.$$" "$WORKER_RECORD"
+}
+
+# Print the revision that a live worker is deploying; fail if there is none.
+active_worker() {
+  local pid="" started="" sha=""
+  [ -f "$WORKER_RECORD" ] || return 1
+  { read -r pid; read -r started; read -r sha; } < "$WORKER_RECORD" 2>/dev/null || true
+  case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+  [ -n "$started" ] && [ "$(process_started "$pid" | sed 's/ *$//')" = "$started" ] || return 1
+  echo "$sha"
+}
+
+# Let a deploy that an earlier run started finish, then deploy the checkout.
+supervise() {
+  local running target status=0
+  if running=$(active_worker); then
+    log "the deploy of $running is still running; waiting for it to finish"
+    while active_worker >/dev/null; do
+      sleep "$WAIT_INTERVAL" &
+      wait $!
+    done
+  fi
+  target=$(git -C "$REPO_ROOT" rev-parse HEAD)
+  # Job control gives the worker its own process group. Reading this file again
+  # is safe: git replaces a changed file instead of writing into it.
+  set -m
+  PAPERCLIP_DEPLOY_WORKER_SHA="$target" bash "$REPO_ROOT/deploy/macos/deploy.sh" &
+  set +m
+  wait $! || status=$?
+  [ "$status" = 0 ] || log "the deploy of $target stopped with status $status; waiting for the next push"
+  idle
+}
 
 installed_sha() {
   local manifest="$PAPERCLIP_HOME/cli/install.json"
@@ -226,9 +278,16 @@ restore_runtimes() {
 }
 
 cd "$REPO_ROOT"
-target_sha=$(git rev-parse HEAD)
+[ -n "$WORKER_SHA" ] || supervise
+
+record_worker
+trap 'rm -f "$WORKER_RECORD" "$WORKER_RECORD.toolchain"' EXIT
+target_sha="$WORKER_SHA"
 current_sha=$(installed_sha)
-log "checkout HEAD $target_sha: $(git log -1 --format=%s | cut -c1-80)"
+log "checkout HEAD $target_sha: $(git log -1 --format=%s "$target_sha" | cut -c1-80)"
+# The checkout can move to a newer revision while this one deploys.
+RUNNER_TOOLCHAIN_FILE="$WORKER_RECORD.toolchain"
+git show "$target_sha:packages/paperclip-runner/rust-toolchain.toml" > "$RUNNER_TOOLCHAIN_FILE" 2>/dev/null || rm -f "$RUNNER_TOOLCHAIN_FILE"
 
 if [ "$target_sha" = "$current_sha" ]; then
   park "installed payload already at $target_sha; waiting for gitmon"
@@ -265,6 +324,9 @@ attempt=1
 until "$PAPERCLIPAI" install --ref "$target_sha" --repo "$DEPLOY_REPO" --yes; do
   if [ "$attempt" -ge "$INSTALL_ATTEMPTS" ]; then
     park "install of $target_sha failed after $attempt attempt(s); payload unchanged; waiting for the next push"
+  fi
+  if [ "$(git rev-parse HEAD)" != "$target_sha" ]; then
+    park "install of $target_sha failed; payload unchanged; a newer revision is waiting"
   fi
   attempt=$((attempt + 1))
   log "install failed; attempt $attempt/$INSTALL_ATTEMPTS in ${INSTALL_RETRY_DELAY}s"

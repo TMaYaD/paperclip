@@ -9,6 +9,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+// `pnpm test:deploy-macos` names only this file.
+import "./deploy-worker.test.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const deployScript = readFileSync(path.join(here, "deploy.sh"), "utf8");

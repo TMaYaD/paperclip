@@ -50,6 +50,18 @@ plist supplies them from the private JSON. Other settings include
 `PAPERCLIP_DEPLOY_QUIET_MAX_WAIT`, `PAPERCLIP_DEPLOY_HEALTH_TIMEOUT`,
 `PAPERCLIP_DEPLOY_INSTALL_ATTEMPTS`, and `PAPERCLIP_DEPLOY_INSTALL_RETRY_DELAY`.
 
+### Pushes during a deploy
+
+gitmon stops `deploy.sh` on every push, but a deploy that has started keeps running
+until it ends, including its restart. The next run waits for it and then deploys the
+newest revision, so revisions in between are skipped. A failed install is not
+retried when a newer revision is waiting. Stopping gitmon does not stop a running
+deploy either. To stop one, end its process group:
+
+```sh
+kill -TERM -- "-$(head -1 ~/.paperclip/cli/.deploy-worker)"
+```
+
 ### Native Runner build
 
 The installer compiles `paperclip-runnerd` only when `cargo` is on `PATH`. On a
@@ -140,8 +152,8 @@ replaces a previously successful workspace.
 
 The native runner's compiled crates live in `cargo-target/` at the repository
 build folder, outside every generation, and builds run with `CARGO_TARGET_DIR`
-pointing there. A failed or interrupted build keeps them, so a deploy that gitmon
-stops on a new push does not make the next attempt recompile the runner from
+pointing there. A failed or interrupted build keeps them, so an interrupted deploy
+does not make the next attempt recompile the runner from
 scratch. Cargo locks that directory itself and records a unit only once it is
 complete, so a possible orphaned compiler cannot corrupt it. A forced clean build
 also empties it. Runtime/architecture changes also
