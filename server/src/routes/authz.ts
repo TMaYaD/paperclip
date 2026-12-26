@@ -49,7 +49,7 @@ const AGENT_PROFILE_TABS: Record<string, [string, string]> = {
 export type BoardControlPage = [label: string, path: string];
 
 /** Budgets are board-only. These pages hold the budget controls behind any route that writes one. */
-export const COMPANY_BUDGETS_PAGE: BoardControlPage = ["budgets", "/<prefix>/activity/budgets"];
+export const COMPANY_BUDGETS_PAGE: BoardControlPage = ["budgets", "/<prefix>/limits/budgets"];
 /** Cost recording controls (such as retrying a run's saved-usage cost) are on the Costs page, not Budgets. */
 export const COMPANY_COSTS_PAGE: BoardControlPage = ["costs", "/<prefix>/activity/costs"];
 export function agentBudgetPage(agentId: string): BoardControlPage {

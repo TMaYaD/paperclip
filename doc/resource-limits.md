@@ -114,7 +114,7 @@ paperclipai resource order builder --run-ids <runId>,<runId>
 
 ## Board UI
 
-Settings, Resource limits (`/company/settings/resource-limits`) lists each
+Limits, Concurrency (`/limits/concurrency`) lists each
 resource with its slots in use and the runs that wait. The board adds, edits
 and archives a resource there, chooses the agent that sets the queue order, and
 moves a waiting run up or down. An agent's run policy has a "Resources" field

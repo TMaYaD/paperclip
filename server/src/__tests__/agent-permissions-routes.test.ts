@@ -2713,7 +2713,7 @@ describe("agent permission routes", () => {
     const response = await requestApp(app, url => request(url).post(`/api/companies/${companyId}/${route}`).send({ name: "New employee", role: "engineer", adapterType: "process", budgetMonthlyCents: 5000 }));
     expect(response.status, JSON.stringify(response.body)).toBe(403);
     expect(response.body.code).toBe("board_access_required");
-    expect(response.body.remediation).toContain("[Open budgets](/<prefix>/activity/budgets)");
+    expect(response.body.remediation).toContain("[Open budgets](/<prefix>/limits/budgets)");
     expect(mockAgentService.create).not.toHaveBeenCalled();
     expect(mockBudgetService.upsertPolicy).not.toHaveBeenCalled();
     expect(mockLogActivity).not.toHaveBeenCalled();
