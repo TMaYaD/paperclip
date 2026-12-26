@@ -144,9 +144,10 @@ pub struct AcpxSidecarTransport {
 // A fresh Pi process verifies and copies its native closure before ACP admission.
 // Reopen/recovery uses the same path. Ordinary sidecar requests retain their bound.
 // A cold Claude session.open exceeded 30 s on a loaded host; it shares Pi's
-// 60 s bound, matching the controller's cold admission budget.
+// 60 s bound, matching the controller's cold admission budget. Antigravity does
+// too: its open hashes and then launches a 300 MB executable.
 fn session_open_timeout(agent: &str, ordinary: Duration) -> Duration {
-    if agent == "pi" || agent == "claude" {
+    if matches!(agent, "pi" | "claude" | "antigravity") {
         Duration::from_secs(60)
     } else {
         ordinary
@@ -1616,9 +1617,9 @@ mod tests {
     }
 
     #[test]
-    fn only_pi_and_claude_cold_open_get_the_longer_admission_budget() {
+    fn only_slow_cold_agents_get_the_longer_open_admission_budget() {
         let ordinary = Duration::from_secs(30);
-        for agent in ["pi", "claude"] {
+        for agent in ["pi", "claude", "antigravity"] {
             assert_eq!(
                 session_open_timeout(agent, ordinary),
                 Duration::from_secs(60)

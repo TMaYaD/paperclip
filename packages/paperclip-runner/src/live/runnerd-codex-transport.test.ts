@@ -5906,6 +5906,10 @@ describe("cold process admission budget", () => {
     expect(coldAdmissionTimeoutMs("acpx", "claude", true)).toBe(60_000);
     expect(coldAdmissionTimeoutMs("acpx", "claude", false)).toBe(30_000);
   });
+  it("bounds a cold Antigravity session.open at 60 seconds", () => {
+    expect(coldAdmissionTimeoutMs("acpx", "antigravity", true)).toBe(60_000);
+    expect(coldAdmissionTimeoutMs("acpx", "antigravity", false)).toBe(30_000);
+  });
   it("bounds a cold OpenCode restore at 60 seconds", () => {
     expect(coldAdmissionTimeoutMs("opencode", undefined, true)).toBe(60_000);
   });
