@@ -118,6 +118,11 @@ Generated provider assets include their nested runtime dependency directories. p
 CLI bundle's additional external imports, so it cannot provide this guarantee. Payload links are checked before
 activation so deleting the source checkout cannot break the installed service.
 
+The installer compiles the server with `PAPERCLIP_TSC_EMIT_ONLY=1`, as the Docker
+image does. This writes the same JavaScript but skips the server's type checks and
+declaration files. CI type-checks each pull request. A type error that appears only
+after two pull requests merge does not stop an install.
+
 Git builds keep dependency directories in a private per-repository workspace under
 `$PAPERCLIP_HOME/cli/build/`. Each install removes all source and generated files
 before extracting the requested commit. It retains only the root `node_modules`

@@ -299,7 +299,8 @@ export async function installGitPayload(repo: string, sha: string, runCommand: C
       await timeGitInstallStage("prepare pnpm", () => runCommand("corepack", ["enable", "pnpm", "--install-directory", pnpmShimDir], { cwd: checkoutPath, env: buildEnv(), maxBuffer: 4 * 1024 * 1024 }));
       await timeGitInstallStage("install dependencies", () => runCommand("corepack", ["pnpm", "install", "--frozen-lockfile"], { cwd: checkoutPath, env: buildEnv({ CI: "true" }), maxBuffer: 32 * 1024 * 1024 }));
       await timeGitInstallStage("build CLI", () => runCommand("bash", ["scripts/build-npm.sh", "--skip-checks", "--skip-typecheck"], { cwd: checkoutPath, env: buildEnv(), maxBuffer: 32 * 1024 * 1024 }));
-      await timeGitInstallStage("build server", () => runCommand("corepack", ["pnpm", "-r", "--filter", "@paperclipai/server...", "--if-present", "run", "build"], { cwd: checkoutPath, env: buildEnv(), maxBuffer: 32 * 1024 * 1024 }));
+      // CI type-checks the server on pull requests. The payload only needs its JavaScript, as in the Docker image.
+      await timeGitInstallStage("build server", () => runCommand("corepack", ["pnpm", "-r", "--filter", "@paperclipai/server...", "--if-present", "run", "build"], { cwd: checkoutPath, env: buildEnv({ PAPERCLIP_TSC_EMIT_ONLY: "1" }), maxBuffer: 32 * 1024 * 1024 }));
       const metadata = JSON.parse(fs.readFileSync(path.join(checkoutPath, "cli", "package.json"), "utf8")) as { version: string };
       await timeGitInstallStage("materialize payload", async () => materializeGitPayload(checkoutPath, stagedPayload));
       await timeGitInstallStage("validate payload links", async () => assertSelfContainedPayload(stagedPayload));
