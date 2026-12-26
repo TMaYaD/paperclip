@@ -88,6 +88,12 @@ async function firstTask(request: APIRequestContext, name: string) {
   return { company, issue };
 }
 
+test("the e2e server never serves the live announcement feed", async ({ request }) => {
+  const response = await request.get("/api/announcements/current");
+  expect(response.ok()).toBe(true);
+  expect(await response.json()).toBeNull();
+});
+
 test.describe("Announcement placement on a new company's first task", () => {
   test("the announcement does not cover the task thread or composer", async ({ page, request }, testInfo) => {
     const { company, issue } = await firstTask(request, "Announcement Placement");
