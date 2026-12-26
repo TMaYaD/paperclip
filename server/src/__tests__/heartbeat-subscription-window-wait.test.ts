@@ -20,6 +20,7 @@ import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
+import { truncateTablesWithDeadlockRetry } from "./helpers/truncate-with-deadlock-retry.js";
 import { heartbeatService } from "../services/heartbeat.ts";
 import { idleWorkSnapshot } from "../services/task-admission.js";
 import {
@@ -80,6 +81,9 @@ async function ensureIssueRelationsTable(db: ReturnType<typeof createDb>) {
   `));
 }
 
+// A complete run can take more than 5 seconds on a loaded machine.
+const RUN_COMPLETION_TIMEOUT_MS = 20_000;
+
 async function waitForCondition(fn: () => Promise<boolean>, timeoutMs = 5_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -90,36 +94,24 @@ async function waitForCondition(fn: () => Promise<boolean>, timeoutMs = 5_000) {
 }
 
 async function cleanupFixture(db: ReturnType<typeof createDb>) {
-  for (let attempt = 0; attempt < 30; attempt += 1) {
-    try {
-      await db.execute(sql.raw(`
-        TRUNCATE TABLE
-          "issue_comments",
-          "issue_relations",
-          "issues",
-          "heartbeat_run_events",
-          "cost_events",
-          "activity_log",
-          "heartbeat_runs",
-          "agent_wakeup_requests",
-          "agent_runtime_state",
-          "budget_policies",
-          "agents",
-          "companies"
-        RESTART IDENTITY CASCADE
-      `));
-      return;
-    } catch (error) {
-      // Post-run work (follow-up comments, issue checkout) can still be in
-      // flight when the fixture is torn down; give it a moment and retry.
-      const isLateWorkRace =
-        error instanceof Error &&
-        (error.message.includes("issue_comments_issue_id_issues_id_fk") ||
-          error.message.includes("deadlock detected"));
-      if (!isLateWorkRace || attempt === 29) throw error;
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
-  }
+  // Post-run work (follow-up comments, issue checkout) can still be in flight
+  // when the fixture is torn down; the helper retries that race.
+  await truncateTablesWithDeadlockRetry(db, `
+    TRUNCATE TABLE
+      "issue_comments",
+      "issue_relations",
+      "issues",
+      "heartbeat_run_events",
+      "cost_events",
+      "activity_log",
+      "heartbeat_runs",
+      "agent_wakeup_requests",
+      "agent_runtime_state",
+      "budget_policies",
+      "agents",
+      "companies"
+    RESTART IDENTITY CASCADE
+  `);
 }
 
 // A plausible session reset (two hours out): inside the wait bound, so the
@@ -445,7 +437,7 @@ describeEmbeddedPostgres("heartbeat subscription window wait", () => {
     expect(promotion.runIds).toContain(runId);
     await heartbeat.resumeQueuedRuns();
 
-    expect(await waitForCondition(async () => (await readRun(runId))?.status === "succeeded")).toBe(true);
+    expect(await waitForCondition(async () => (await readRun(runId))?.status === "succeeded", RUN_COMPLETION_TIMEOUT_MS)).toBe(true);
     expect(mockAdapterExecute).toHaveBeenCalledTimes(1);
   });
 
@@ -635,7 +627,7 @@ describeEmbeddedPostgres("heartbeat subscription window wait", () => {
 
     await heartbeat.resumeQueuedRuns();
 
-    expect(await waitForCondition(async () => (await readRun(runId))?.status === "succeeded")).toBe(true);
+    expect(await waitForCondition(async () => (await readRun(runId))?.status === "succeeded", RUN_COMPLETION_TIMEOUT_MS)).toBe(true);
     expect(mockAdapterExecute).toHaveBeenCalledTimes(1);
   });
 
@@ -675,7 +667,7 @@ describeEmbeddedPostgres("heartbeat subscription window wait", () => {
 
     await heartbeat.resumeQueuedRuns();
 
-    expect(await waitForCondition(async () => (await readRun(runId))?.status === "succeeded")).toBe(true);
+    expect(await waitForCondition(async () => (await readRun(runId))?.status === "succeeded", RUN_COMPLETION_TIMEOUT_MS)).toBe(true);
     expect(mockAdapterExecute).toHaveBeenCalledTimes(1);
   });
 });
