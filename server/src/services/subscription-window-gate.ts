@@ -1,6 +1,6 @@
-import { and, eq, gt, inArray, or } from "drizzle-orm";
+import { and, eq, gt, inArray, or, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
-import { aiProviderDefaults, budgetPolicies, connectionGrants } from "@paperclipai/db";
+import { agents, aiProviderDefaults, budgetPolicies, connectionGrants } from "@paperclipai/db";
 import {
   aiRuntimeConnectionBindingSchema,
   localConnectionKey,
@@ -17,6 +17,7 @@ import {
   type QuotaWindow,
   type SubscriptionBudgetWindowKind,
 } from "@paperclipai/shared";
+import { localCredentialProviderSql } from "./budget-exposure.js";
 import { type QuotaSnapshotReader } from "./quota-windows.js";
 import { createConnectionUsageReader, type ConnectionUsageReader } from "./connection-usage-windows.js";
 
@@ -623,6 +624,20 @@ export async function resolveRunConnection(db: Db, input: Pick<SubscriptionWindo
       eq(aiProviderDefaults.provider, binding.data.provider)));
   return selected ? { key: selected.connectionId, grantId: selected.grantId, provider: binding.data.provider } : null;
 }
+
+/**
+ * SQL form of the provider `resolveRunConnection` reports, over an `agents`
+ * row: the binding's provider, or the harness's local credentials when there is
+ * no binding. Null when the gate has no single account to check (a connection
+ * pool, or an unbound harness that can reach several providers). It must agree
+ * with `resolveRunConnection`: the retry sweep compares it with the provider
+ * saved on a wait, and a mismatch re-queues the run on every sweep.
+ */
+export const agentConnectionProviderSql = sql`case
+  when ${agents.runtimeConfig} ->> 'aiConnection' is null then ${localCredentialProviderSql}
+  when ${agents.runtimeConfig} -> 'aiConnection' ->> 'mode' = 'router' then null
+  else ${agents.runtimeConfig} -> 'aiConnection' ->> 'provider'
+end`;
 
 export function subscriptionWindowGateService(
   db: Db,
