@@ -225,6 +225,40 @@ restore_runtimes() {
   done
 }
 
+# True when a changed file can never reach the payload. List only paths that no
+# build step reads or packages; an unlisted path counts as shipped.
+unshipped_path() {
+  case "$1" in
+    doc/*|tests/*|rules/*|maps/*|deploy/*|.github/*) return 0 ;;
+    AGENTS.md|CONTRIBUTING.md|DESIGN.md|ROADMAP.md|SECURITY.md) return 0 ;;
+    # Copied whole into the payload, whatever the file is called.
+    packages/*-catalog/*|server/src/onboarding-assets/*|server/src/built-ins/*|server/src/services/scripts/*) return 1 ;;
+    server/src/*|ui/src/*|cli/src/*|packages/*/src/*) ;;
+    *) return 1 ;;
+  esac
+  case "$1" in
+    */__tests__/*|*.test.ts|*.test.tsx) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+running_sha() {
+  curl -s -m 5 "$API_BASE/api/health" | sed -n 's/.*"commit":"\([a-f0-9]\{40\}\)".*/\1/p'
+}
+
+# True when revision $2 would build the same payload as the installed revision $1.
+# The service must already run $1: a deploy stopped before its restart still has
+# a payload to activate. Any doubt means a normal deploy.
+payload_unaffected() {
+  local files file
+  [ -n "$1" ] && [ "$(running_sha || true)" = "$1" ] || return 1
+  # Without --no-renames, code moved into tests/ would list only its new path.
+  files=$(git -c core.quotePath=true diff --name-only --no-renames "$1" "$2" -- 2>/dev/null) || return 1
+  while IFS= read -r file; do
+    [ -z "$file" ] || unshipped_path "$file" || return 1
+  done <<<"$files"
+}
+
 cd "$REPO_ROOT"
 target_sha=$(git rev-parse HEAD)
 current_sha=$(installed_sha)
@@ -232,6 +266,9 @@ log "checkout HEAD $target_sha: $(git log -1 --format=%s | cut -c1-80)"
 
 if [ "$target_sha" = "$current_sha" ]; then
   park "installed payload already at $target_sha; waiting for gitmon"
+fi
+if payload_unaffected "$current_sha" "$target_sha"; then
+  park "$target_sha changes nothing shipped since installed payload $current_sha; nothing to deploy; waiting for gitmon"
 fi
 log "installed payload is ${current_sha:-unknown}; deploying $target_sha"
 
