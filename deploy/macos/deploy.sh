@@ -211,12 +211,57 @@ payload_runtimes() {
   done
 }
 
-# Set up each runtime in $1 (whitespace separated) again in the active payload.
-# The new release's own pins apply. A failure is logged and never blocks a deploy.
+# Copy provider $2's runtimes from the payload at $1 into the active payload, and
+# print each copied directory. Uses copy-on-write clones where the disk has them.
+copy_runtime() {
+  local from to source target
+  from="$(runtime_assets_dir "$1")/$2"
+  to="$(runtime_assets_dir "$PAPERCLIP_HOME/cli/current")/$2"
+  for source in "$from"/*; do
+    target="$to/$(basename "$source")"
+    [ -d "$source" ] && [ ! -L "$source" ] && [ ! -e "$target" ] || continue
+    (umask 077 && mkdir -p "$to") || return 0
+    # Not cp: on macOS it changes the mode of a file that a copied symlink points to.
+    if node -e '
+      const fs = require("node:fs");
+      const [source, target] = process.argv.slice(1);
+      fs.cpSync(source, target, { recursive: true, verbatimSymlinks: true, preserveTimestamps: true, mode: fs.constants.COPYFILE_FICLONE });
+    ' "$source" "$target"; then
+      echo "$target"
+    else
+      discard_copies "$target"
+    fi
+  done
+}
+
+# Remove the copied runtime directories in $1, one per line.
+discard_copies() {
+  local target
+  while IFS= read -r target; do
+    [ -n "$target" ] && [ -d "$target" ] || continue
+    chmod -R u+w "$target" 2>/dev/null || true
+    rm -rf "$target"
+  done <<<"$1"
+}
+
+# Set up each runtime in $1 (whitespace separated) again in the active payload,
+# starting from the copy in the previous payload at $2. Setup checks an existing
+# runtime against the new release's own pins, so a copy is used only if it still
+# matches; otherwise setup installs it again. A failure never blocks a deploy.
 restore_runtimes() {
-  local provider
+  local provider copies
   for provider in $1; do
     log "setting up the $provider runtime in the new payload"
+    copies=""
+    [ -z "$2" ] || copies=$(copy_runtime "$2" "$provider")
+    if [ -n "$copies" ]; then
+      if "$PAPERCLIPAI" runtime setup "$provider"; then
+        log "$provider runtime ready (reused from the previous payload)"
+        continue
+      fi
+      log "the previous $provider runtime does not match this release; installing it again"
+      discard_copies "$copies"
+    fi
     if "$PAPERCLIPAI" runtime setup "$provider"; then
       log "$provider runtime ready"
     else
@@ -259,7 +304,8 @@ log "database backup"
 "$PAPERCLIPAI" db:backup --json 2>/dev/null | grep -E '"backupFile"' || log "warning: backup did not report a file"
 
 # Read before the install switches `current` to the new payload.
-runtimes=$(payload_runtimes "$PAPERCLIP_HOME/cli/current")
+old_payload=$(cd -P "$PAPERCLIP_HOME/cli/current" 2>/dev/null && pwd -P || true)
+runtimes=$(payload_runtimes "$old_payload")
 
 attempt=1
 until "$PAPERCLIPAI" install --ref "$target_sha" --repo "$DEPLOY_REPO" --yes; do
@@ -284,7 +330,7 @@ if [ "$BUILD_RUNNER" != off ] && [ -f "$RUNNER_TOOLCHAIN_FILE" ]; then
   fi
 fi
 
-restore_runtimes "$runtimes"
+restore_runtimes "$runtimes" "$old_payload"
 
 log "payload $target_sha installed; waiting for a quiet window to restart $DAEMON_LABEL"
 wait_for_quiet
