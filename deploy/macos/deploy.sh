@@ -19,6 +19,8 @@ QUIET_MINUTES="${PAPERCLIP_DEPLOY_QUIET_MINUTES:-2}"      # no run-log writes fo
 QUIET_MAX_WAIT="${PAPERCLIP_DEPLOY_QUIET_MAX_WAIT:-7200}"  # seconds; 0 = wait forever
 HEALTH_TIMEOUT="${PAPERCLIP_DEPLOY_HEALTH_TIMEOUT:-240}"   # seconds after a restart
 INSTALL_ATTEMPTS="${PAPERCLIP_DEPLOY_INSTALL_ATTEMPTS:-3}"
+BACKUP_MAX_AGE="${PAPERCLIP_DEPLOY_BACKUP_MAX_AGE_MINUTES:-90}"  # reuse a finished dump this recent; 0 = always dump
+BACKUP_MAX_WAIT="${PAPERCLIP_DEPLOY_BACKUP_MAX_WAIT:-7200}"      # seconds to wait for a dump that is already running
 INSTALL_RETRY_DELAY="${PAPERCLIP_DEPLOY_INSTALL_RETRY_DELAY:-600}"
 WAIT_INTERVAL="${PAPERCLIP_DEPLOY_WAIT_INTERVAL:-10}"      # seconds between checks on a running deploy
 
@@ -339,6 +341,73 @@ unshipped_path() {
   esac
 }
 
+# Print "reuse <file>", "running <file>" or "none" for the instance's own dumps.
+# A dump's age counts from its start, the moment its contents are from. One still
+# being written ends in .partial; releases before that suffix kept a .sql file
+# beside the .sql.gz until it was complete. No write for 5 minutes means it died.
+dump_state() {
+  node - "$INSTANCE_ROOT" "$BACKUP_MAX_AGE" <<'NODE'
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const [root, maxAgeMinutes] = process.argv.slice(2);
+let configured = process.env.PAPERCLIP_DB_BACKUP_DIR;
+if (!configured) {
+  try { configured = JSON.parse(fs.readFileSync(path.join(root, 'config.json'), 'utf8')).database.backup.dir; } catch {}
+}
+const dir = (configured || path.join(root, 'data/backups')).replace(/^~(?=\/|$)/, os.homedir());
+let names = [];
+try { names = fs.readdirSync(dir); } catch {}
+const present = new Set(names);
+const now = Date.now();
+let reuse = null;
+let running = null;
+for (const name of names) {
+  const match = name.match(/^paperclip-(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d)(?:-[0-9a-f-]{36})?\.sql(\.gz)?(\.partial)?$/);
+  if (!match || (!match[7] && !match[8])) continue;
+  let stat;
+  try { stat = fs.statSync(path.join(dir, name)); } catch { continue; }
+  if (match[8] || present.has(name.slice(0, -'.gz'.length))) {
+    if (now - stat.mtimeMs < 5 * 60_000) running = name;
+    continue;
+  }
+  const [year, month, day, hour, minute, second] = match.slice(1, 7).map(Number);
+  const startedAt = new Date(year, month - 1, day, hour, minute, second).getTime();
+  const age = now - startedAt;
+  if (stat.size > 0 && age >= 0 && age <= Number(maxAgeMinutes) * 60_000 && (!reuse || startedAt > reuse.startedAt)) {
+    reuse = { name, startedAt };
+  }
+}
+console.log(reuse ? `reuse ${path.join(dir, reuse.name)}` : running ? `running ${path.join(dir, running)}` : 'none');
+NODE
+}
+
+# Leave a recent dump on disk before the deploy: reuse one, wait for the server's
+# running one instead of competing with it, or take a new one.
+back_up_database() {
+  local state waited=0
+  while true; do
+    state=$(dump_state) || state=none
+    case "$state" in
+      reuse\ *)
+        log "using the recent database backup ${state#reuse }"
+        return 0
+        ;;
+      running\ *)
+        if [ "$waited" -ge "$BACKUP_MAX_WAIT" ]; then
+          log "a database backup is still running after ${BACKUP_MAX_WAIT}s; taking another one"
+          break
+        fi
+        [ "$waited" != 0 ] || log "waiting for the running database backup ${state#running }"
+        sleep "${BACKUP_POLL_SECONDS:-30}"
+        waited=$((waited + ${BACKUP_POLL_SECONDS:-30}))
+        ;;
+      *) break ;;
+    esac
+  done
+  "$PAPERCLIPAI" db:backup --json 2>/dev/null | grep -E '"backupFile"' || log "warning: backup did not report a file"
+}
+
 running_sha() {
   curl -s -m 5 "$API_BASE/api/health" | sed -n 's/.*"commit":"\([a-f0-9]\{40\}\)".*/\1/p'
 }
@@ -397,7 +466,7 @@ if [ "$BUILD_RUNNER" != off ]; then
 fi
 
 log "database backup"
-"$PAPERCLIPAI" db:backup --json 2>/dev/null | grep -E '"backupFile"' || log "warning: backup did not report a file"
+back_up_database
 
 # Read before the install switches `current` to the new payload.
 old_payload=$(cd -P "$PAPERCLIP_HOME/cli/current" 2>/dev/null && pwd -P || true)

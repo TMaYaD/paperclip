@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync,
-  writeFileSync,
+  utimesSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -373,4 +373,80 @@ test("deploys when the installed payload is not running or its revision is unkno
 test("the deploy checks for shipped changes before the backup", () => {
   const check = deployScript.indexOf('payload_unaffected "$current_sha" "$target_sha"');
   assert.ok(check > 0 && check < deployScript.indexOf('log "database backup"'));
+});
+
+// Dumps by minutes since they started and, for one still being written, since its last write.
+function backUp(dumps, body = "back_up_database") {
+  const { root, toolchainFile } = fixture();
+  const dir = path.join(root, "backups");
+  const instance = path.join(root, "ph/instances/default");
+  mkdirSync(dir);
+  mkdirSync(instance, { recursive: true });
+  writeFileSync(path.join(instance, "config.json"), JSON.stringify({ database: { backup: { dir } } }));
+  const pad = (value) => String(value).padStart(2, "0");
+  for (const { started, written = 0, suffixes, size = 1 } of dumps) {
+    const at = new Date(Date.now() - started * 60_000);
+    const stamp = `${at.getFullYear()}${pad(at.getMonth() + 1)}${pad(at.getDate())}-${pad(at.getHours())}${pad(at.getMinutes())}${pad(at.getSeconds())}`;
+    for (const suffix of suffixes) {
+      const file = path.join(dir, `paperclip-${stamp}${suffix}`);
+      writeFileSync(file, "x".repeat(size));
+      const time = new Date(Date.now() - written * 60_000);
+      utimesSync(file, time, time);
+    }
+  }
+  try {
+    const result = runBash(root, toolchainFile, `
+INSTANCE_ROOT="${instance}"
+BACKUP_DIR="${dir}"
+BACKUP_MAX_AGE=90 BACKUP_MAX_WAIT=2 BACKUP_POLL_SECONDS=1
+PAPERCLIPAI=cli
+cli() { echo '"backupFile": "new dump"'; }
+${body}
+`);
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout;
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+const FINISHED = [".sql.gz"];
+
+test("reuses the newest finished dump that started recently", () => {
+  const output = backUp([{ started: 80, suffixes: FINISHED }, { started: 40, suffixes: FINISHED }]);
+  assert.match(output, /using the recent database backup/);
+  assert.doesNotMatch(output, /new dump/);
+});
+
+test("takes a new dump when none is recent, finished and non-empty", () => {
+  for (const dumps of [
+    [],
+    // Written recently, but its contents are from when it started.
+    [{ started: 100, written: 1, suffixes: FINISHED }],
+    [{ started: 30, suffixes: FINISHED, size: 0 }],
+    // Dumps that died: one from this release, one from before .partial.
+    [{ started: 30, written: 20, suffixes: [".sql.gz.partial"] }],
+    [{ started: 30, written: 20, suffixes: [".sql", ".sql.gz"] }],
+  ]) {
+    const output = backUp(dumps);
+    assert.match(output, /new dump/, JSON.stringify(dumps));
+    assert.doesNotMatch(output, /using the recent|waiting for/, JSON.stringify(dumps));
+  }
+  assert.match(backUp([{ started: 10, suffixes: FINISHED }], "BACKUP_MAX_AGE=0\nback_up_database"), /new dump/);
+});
+
+test("waits for a running dump and reuses it when it finishes", () => {
+  const output = backUp([{ started: 20, suffixes: [".sql.gz.partial"] }], `
+sleep() { for file in "$BACKUP_DIR"/*.partial; do mv "$file" "\${file%.partial}"; done; }
+back_up_database`);
+  assert.match(output, /waiting for the running database backup/);
+  assert.match(output, /using the recent database backup .*\.sql\.gz\n/);
+  assert.doesNotMatch(output, /new dump/);
+});
+
+test("stops waiting for a running dump at the limit", () => {
+  for (const suffixes of [[".sql.gz.partial"], [".sql", ".sql.gz"]]) {
+    const output = backUp([{ started: 20, suffixes }]);
+    assert.match(output, /still running after 2s/);
+    assert.match(output, /new dump/);
+  }
 });
