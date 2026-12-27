@@ -4,7 +4,10 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -65,6 +68,7 @@ export PATH="/usr/bin:/bin:/usr/sbin:/sbin"
 RUSTUP_DIST="file://${root}/dist"
 RUNNER_TOOLCHAIN_FILE="${toolchainFile}"
 PAPERCLIP_HOME="${root}/ph"
+node() { "${process.execPath}" "$@"; }
 ${helperSource()}
 ${body}
 `;
@@ -153,8 +157,8 @@ test("sets up again only the payload-local runtimes that the previous payload ha
     chmodSync(cli, 0o755);
     const result = runBash(root, toolchainFile, `
 PAPERCLIPAI="${cli}"
-restore_runtimes "$(payload_runtimes "${root}/bare")"
-restore_runtimes "$(payload_runtimes "${root}/old")"
+restore_runtimes "$(payload_runtimes "${root}/bare")" "${root}/bare"
+restore_runtimes "$(payload_runtimes "${root}/old")" "${root}/old"
 `);
     assert.equal(result.status, 0, result.stderr);
     assert.equal(readFileSync(path.join(root, "calls"), "utf8"), "runtime setup pi\n");
@@ -169,7 +173,7 @@ test("a failed runtime setup warns, tries the next runtime and does not stop the
   try {
     writeFileSync(cli, '#!/bin/sh\n[ "$3" != pi ]\n');
     chmodSync(cli, 0o755);
-    const result = runBash(root, toolchainFile, `PAPERCLIPAI="${cli}"\nrestore_runtimes "pi\nkimi"\necho continued`);
+    const result = runBash(root, toolchainFile, `PAPERCLIPAI="${cli}"\nrestore_runtimes "pi\nkimi" ""\necho continued`);
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /warning: pi runtime setup failed/);
     assert.match(result.stdout, /kimi runtime ready/);
@@ -179,10 +183,94 @@ test("a failed runtime setup warns, tries the next runtime and does not stop the
   }
 });
 
+// Runs restore_runtimes with a stand-in for setup, which verifies an existing
+// runtime and otherwise installs one, as the real command does.
+function reuse({ oldRuntime, setup }) {
+  const { root, toolchainFile } = fixture();
+  const assets = "node_modules/@paperclipai/server/dist/vendor/paperclip-runner/provider-assets/pi";
+  const old = path.join(root, "old", assets, "darwin-x64");
+  const fresh = path.join(root, "ph/cli/current", assets, "darwin-x64");
+  const cli = path.join(root, "paperclipai");
+  mkdirSync(path.join(root, "ph/cli/current"), { recursive: true });
+  if (oldRuntime) {
+    mkdirSync(old, { recursive: true });
+    writeFileSync(path.join(old, "runtime.js"), oldRuntime);
+    chmodSync(path.join(old, "runtime.js"), 0o500);
+    symlinkSync("runtime.js", path.join(old, "link.js"));
+    mkdirSync(path.join(path.dirname(old), ".setup-private-x"));
+  }
+  writeFileSync(cli, `#!/bin/sh
+out="${fresh}"
+if [ -d "$out" ]; then
+  echo verify >> "${root}/calls"
+  [ "$(cat "$out/runtime.js")" = pinned ] || exit 1
+else
+  echo install >> "${root}/calls"
+  ${setup ?? 'mkdir -p "$out" && printf pinned > "$out/runtime.js"'}
+fi
+`);
+  chmodSync(cli, 0o755);
+  const result = runBash(root, toolchainFile, `PAPERCLIPAI="${cli}"\nrestore_runtimes pi "${root}/old"\necho continued`);
+  const calls = readFileSync(path.join(root, "calls"), "utf8").trim().split("\n");
+  return { root, old, fresh, result, calls };
+}
+
+test("reuses the previous payload's runtime when setup verifies the copy", () => {
+  const { root, old, fresh, result, calls } = reuse({ oldRuntime: "pinned" });
+  try {
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(calls, ["verify"]);
+    assert.match(result.stdout, /pi runtime ready/);
+    assert.equal(statSync(path.join(fresh, "runtime.js")).mode & 0o777, 0o500);
+    assert.equal(statSync(path.dirname(fresh)).mode & 0o777, 0o700);
+    assert.equal(readlinkSync(path.join(fresh, "link.js")), "runtime.js");
+    assert.notEqual(statSync(path.join(fresh, "runtime.js")).ino, statSync(path.join(old, "runtime.js")).ino);
+    assert.deepEqual(readdirSync(path.dirname(fresh)), ["darwin-x64"]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("discards a copied runtime that setup rejects, and installs it again", () => {
+  const { root, old, fresh, result, calls } = reuse({ oldRuntime: "an older pin" });
+  try {
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(calls, ["verify", "install"]);
+    assert.match(result.stdout, /pi runtime ready/);
+    assert.equal(readFileSync(path.join(fresh, "runtime.js"), "utf8"), "pinned");
+    assert.equal(readFileSync(path.join(old, "runtime.js"), "utf8"), "an older pin");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a rejected copy is not left behind when the new install also fails", () => {
+  const { root, fresh, result, calls } = reuse({ oldRuntime: "an older pin", setup: "exit 1" });
+  try {
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(calls, ["verify", "install"]);
+    assert.match(result.stdout, /warning: pi runtime setup failed/);
+    assert.match(result.stdout, /continued/);
+    assert.equal(existsSync(fresh), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("installs the runtime when the previous payload is gone", () => {
+  const { root, result, calls } = reuse({});
+  try {
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(calls, ["install"]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("the deploy reads the old payload before installing and restores before restarting", () => {
   const read = deployScript.indexOf("runtimes=$(payload_runtimes");
   const install = deployScript.indexOf('until "$PAPERCLIPAI" install');
-  const restore = deployScript.indexOf('restore_runtimes "$runtimes"');
+  const restore = deployScript.indexOf('restore_runtimes "$runtimes" "$old_payload"');
   const restart = deployScript.lastIndexOf('log "restarting $DAEMON_LABEL"');
   assert.ok(read > 0 && read < install && install < restore && restore < restart);
 });
