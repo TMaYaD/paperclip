@@ -133,6 +133,13 @@ Without `PAPERCLIP_DB_BACKUP_ALERT_FILE`, health checks look for
 `db-backup-to-s3.failure` in the backup directory, beside the backup directory,
 and in the default sibling `health/` directory.
 
+A dump that is still being written ends in `.partial`. It gets its final `.sql.gz`
+name only when it is complete, so an interrupted dump never counts as a backup in
+retention or in `/api/health`. The next backup removes `.partial` files that have
+not changed for 24 hours. Earlier releases wrote straight to the final name: a
+`.sql.gz` file that still has a `.sql` file of the same name beside it was
+interrupted and cannot be restored in full.
+
 DB backups are not full instance filesystem backups. For full local disaster
 recovery, also back up local storage files and the local encrypted secrets key if
 those providers are enabled.

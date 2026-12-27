@@ -284,6 +284,33 @@ describe("GET /health", () => {
     expect(res.body.warnings).toEqual(res.body.databaseBackup.warnings);
   });
 
+  it("does not count an unfinished database backup as the latest one", async () => {
+    const backupDir = fs.mkdtempSync(path.join(os.tmpdir(), "paperclip-health-backups-"));
+    const put = (name: string, at: string) => {
+      fs.writeFileSync(path.join(backupDir, name), "backup");
+      fs.utimesSync(path.join(backupDir, name), new Date(at), new Date(at));
+    };
+    put("paperclip-20260705-031702.sql.gz", "2026-07-05T03:17:02.000Z");
+    // A dump killed by a release that wrote straight to the final name.
+    put("paperclip-20260706-031702.sql", "2026-07-06T03:17:02.000Z");
+    put("paperclip-20260706-031702.sql.gz", "2026-07-06T03:20:00.000Z");
+    put("paperclip-20260706-041702.sql.gz.partial", "2026-07-06T04:20:00.000Z");
+    const app = createApp(createHealthyDb(), testServerInfo, {
+      enabled: true,
+      backupDir,
+      maxAgeHours: 26,
+      now: new Date("2026-07-06T13:00:00.000Z"),
+    });
+
+    const res = await request(app).get("/health");
+
+    expect(res.body.databaseBackup).toMatchObject({
+      status: "warning",
+      latestBackup: { name: "paperclip-20260705-031702.sql.gz" },
+      warnings: [{ code: "database_backup_stale" }],
+    });
+  });
+
   it("surfaces database backup failure markers in full health details", async () => {
     const backupDir = fs.mkdtempSync(path.join(os.tmpdir(), "paperclip-health-backups-"));
     const backupFile = path.join(backupDir, "paperclip-20260706-031702.sql.gz");
