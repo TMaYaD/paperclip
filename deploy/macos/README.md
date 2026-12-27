@@ -44,6 +44,13 @@ installs the revision, waits for a quiet period, and restarts the application.
 It checks `/api/health` and restores the previous payload if startup fails.
 Payload rollback does not undo database migrations.
 
+A revision that changes nothing in the payload is not deployed. `deploy.sh` compares
+every file changed since the installed revision with a short list of paths that no
+build packages: tests, docs, rules, maps, CI, and this directory. Any other path
+deploys, and so does an installed revision that the service is not running yet.
+`/api/health` therefore keeps reporting the older revision until the next deploy.
+Add a path to `unshipped_path` only if no build step reads or copies it.
+
 `PAPERCLIP_DEPLOY_REPO` and `PAPERCLIP_DEPLOY_API_BASE` are required. The generated
 plist supplies them from the private JSON. Other settings include
 `PAPERCLIP_DEPLOY_BUILD_WHEN`, `PAPERCLIP_DEPLOY_QUIET_MINUTES`,

@@ -186,3 +186,101 @@ test("the deploy reads the old payload before installing and restores before res
   const restart = deployScript.lastIndexOf('log "restarting $DAEMON_LABEL"');
   assert.ok(read > 0 && read < install && install < restore && restore < restart);
 });
+
+// A repository whose first commit is installed, plus a stand-in for /api/health.
+function changedRepo(files, { running = "installed" } = {}) {
+  const { root, toolchainFile } = fixture();
+  const repo = path.join(root, "repo");
+  const git = (...args) => {
+    const result = spawnSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  const put = (file, value) => {
+    mkdirSync(path.dirname(path.join(repo, file)), { recursive: true });
+    writeFileSync(path.join(repo, file), value);
+  };
+  mkdirSync(repo);
+  git("init", "-q");
+  put("server/src/index.ts", "one");
+  put("server/src/moved.ts", "a file that is long enough for git to detect as a rename\n".repeat(5));
+  git("add", "-A");
+  git("commit", "-qm", "installed");
+  const installed = git("rev-parse", "HEAD");
+  for (const [file, value] of Object.entries(files)) {
+    if (value === null) rmSync(path.join(repo, file));
+    else put(file, value);
+  }
+  git("add", "-A");
+  git("commit", "-qm", "change", "--allow-empty");
+  const target = git("rev-parse", "HEAD");
+  const live = running === "installed" ? installed : running;
+  const decide = (from = installed) => runBash(root, toolchainFile, `
+cd "${repo}"
+curl() { printf '%s' '{"status":"ok","commit":"${live}"}'; }
+API_BASE=http://127.0.0.1:1
+if payload_unaffected "${from}" "${target}"; then echo skip; else echo deploy; fi
+`);
+  return { root, decide };
+}
+
+function decision(files, options, from) {
+  const { root, decide } = changedRepo(files, options);
+  try {
+    const result = decide(from);
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim().split("\n").at(-1);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+test("skips a deploy whose changes never reach the payload", () => {
+  assert.equal(decision({
+    "tests/release-smoke/onboarding.ts": "x",
+    "doc/DATABASE.md": "x",
+    ".github/workflows/pr.yml": "x",
+    "deploy/macos/deploy.sh": "x",
+    "server/src/__tests__/a.ts": "x",
+    "ui/src/pages/Page.test.tsx": "x",
+    "packages/adapters/codex-local/src/parse.test.ts": "x",
+    "AGENTS.md": "x",
+  }), "skip");
+});
+
+test("deploys when any changed file is shipped or is not recognised", () => {
+  for (const file of [
+    "server/src/index.ts",
+    "skills/paperclip/SKILL.md",
+    "skills/paperclip/tests/case.test.ts",
+    "packages/skills-catalog/catalog/a.test.ts",
+    "packages/paperclip-runner/runner/crates/core/src/lib.rs",
+    "packages/paperclip-runner/protocol/__tests__/fixture.json",
+    "server/src/onboarding-assets/README.md",
+    "pnpm-lock.yaml",
+    "README.md",
+    "a-new-directory/file.ts",
+    "docs-extra/a.md",
+  ]) {
+    assert.equal(decision({ "tests/a.ts": "x", [file]: "changed" }), "deploy", file);
+  }
+});
+
+test("deploys when shipped code is deleted or moved into a test directory", () => {
+  assert.equal(decision({ "server/src/index.ts": null }), "deploy");
+  const moved = "a file that is long enough for git to detect as a rename\n".repeat(5);
+  assert.equal(decision({ "server/src/moved.ts": null, "tests/moved.ts": moved }), "deploy");
+});
+
+test("deploys when the installed payload is not running or its revision is unknown", () => {
+  const files = { "tests/a.ts": "x" };
+  assert.equal(decision(files, { running: "f".repeat(40) }), "deploy");
+  assert.equal(decision(files, { running: "" }), "deploy");
+  assert.equal(decision(files, {}, "e".repeat(40)), "deploy");
+  assert.equal(decision(files, {}, ""), "deploy");
+});
+
+test("the deploy checks for shipped changes before the backup", () => {
+  const check = deployScript.indexOf('payload_unaffected "$current_sha" "$target_sha"');
+  assert.ok(check > 0 && check < deployScript.indexOf('log "database backup"'));
+});
