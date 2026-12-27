@@ -210,6 +210,14 @@ describe("managed install commands", () => {
 
   });
 
+  it("compiles the server without repeating the type checks that CI already ran", async () => {
+    const sha = "d".repeat(40);
+    const runCommand = createGitCheckoutRunCommand(sha);
+    await installGitPayload("paperclipai/paperclip", sha, runCommand, resolveInstallStorePaths());
+    const serverBuild = runCommand.mock.calls.find(([file, args]) => file === "corepack" && args.includes("@paperclipai/server..."));
+    expect(serverBuild?.[2]?.env).toHaveProperty("PAPERCLIP_TSC_EMIT_ONLY", "1");
+  });
+
   it("resolves the complete server workspace dependency closure in dependency order", () => {
     const checkout = path.join(root, "checkout");
     const packages = [
