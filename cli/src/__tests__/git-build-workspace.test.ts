@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { gitBuildWorkspaceRoot, withGitBuildWorkspace } from "../git-build-workspace.js";
+import { gitBuildWorkspaceRoot, stampCargoSources, withGitBuildWorkspace } from "../git-build-workspace.js";
 import { resolveInstallStorePaths, type InstallStorePaths } from "../install-store.js";
 
 let root: string;
@@ -156,4 +156,45 @@ it("discards compiled crates on a forced clean build", async () => {
   await withGitBuildWorkspace("owner/repo", paths, async (_source, workspace) => {
     expect(fs.readdirSync(workspace.cargoTargetDir)).toEqual([]);
   });
+});
+
+/** Extract like tar does: every file gets the commit's time. */
+async function extractAndStamp(contents: Record<string, string>, commitTime: string, stampTime: string): Promise<Record<string, number>> {
+  return withGitBuildWorkspace("owner/repo", paths, async (source, workspace) => {
+    const crate = path.join(source, "packages/paperclip-runner");
+    for (const [name, value] of Object.entries(contents)) {
+      write(path.join(crate, name), value);
+      fs.utimesSync(path.join(crate, name), new Date(commitTime), new Date(commitTime));
+    }
+    stampCargoSources(source, workspace.cargoSourceStamps, new Date(stampTime));
+    return Object.fromEntries(Object.keys(contents).map(name => [name, fs.statSync(path.join(crate, name)).mtimeMs]));
+  });
+}
+const at = (value: string) => new Date(value).getTime();
+
+it("keeps the time of unchanged Rust inputs and gives changed ones the current time", async () => {
+  const first = await extractAndStamp({ "runner/lib.rs": "a", "protocol/schema.json": "{}" }, "2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z");
+  expect(first).toEqual({ "runner/lib.rs": at("2026-01-02T00:00:00Z"), "protocol/schema.json": at("2026-01-02T00:00:00Z") });
+  const second = await extractAndStamp({ "runner/lib.rs": "b", "protocol/schema.json": "{}", "runner/new.rs": "n" }, "2026-01-03T00:00:00Z", "2026-01-04T00:00:00Z");
+  expect(second).toEqual({
+    "runner/lib.rs": at("2026-01-04T00:00:00Z"),
+    "protocol/schema.json": at("2026-01-02T00:00:00Z"),
+    "runner/new.rs": at("2026-01-04T00:00:00Z"),
+  });
+});
+
+it("dates changed Rust inputs after the last build, even when their commit is older or restores earlier content", async () => {
+  await extractAndStamp({ "runner/lib.rs": "a" }, "2026-01-01T00:00:00Z", "2026-01-05T00:00:00Z");
+  // Committed before the previous build ran: cargo would call its output current.
+  const older = await extractAndStamp({ "runner/lib.rs": "b" }, "2026-01-04T00:00:00Z", "2026-01-06T00:00:00Z");
+  expect(older["runner/lib.rs"]).toBe(at("2026-01-06T00:00:00Z"));
+  const reverted = await extractAndStamp({ "runner/lib.rs": "a" }, "2026-01-01T00:00:00Z", "2026-01-07T00:00:00Z");
+  expect(reverted["runner/lib.rs"]).toBe(at("2026-01-07T00:00:00Z"));
+});
+
+it("treats every Rust input as changed when the recorded times are unreadable", async () => {
+  await extractAndStamp({ "runner/lib.rs": "a" }, "2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z");
+  fs.writeFileSync(path.join(gitBuildWorkspaceRoot("owner/repo", paths), "cargo-sources.json"), '{"schemaVersion":1,"files":{"packages/paperclip-runner/runner/lib.rs":');
+  const stamped = await extractAndStamp({ "runner/lib.rs": "a" }, "2026-01-01T00:00:00Z", "2026-01-03T00:00:00Z");
+  expect(stamped["runner/lib.rs"]).toBe(at("2026-01-03T00:00:00Z"));
 });

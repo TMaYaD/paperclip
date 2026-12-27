@@ -22,7 +22,7 @@ import {
   type InstallRecord,
 } from "../install-store.js";
 
-import { withGitBuildWorkspace } from "../git-build-workspace.js";
+import { stampCargoSources, withGitBuildWorkspace } from "../git-build-workspace.js";
 import { materializeGitPayload, assertSelfContainedPayload } from "../git-payload.js";
 
 const execFileAsync = promisify(execFile);
@@ -296,6 +296,7 @@ export async function installGitPayload(repo: string, sha: string, runCommand: C
       const buildEnv = (extra: NodeJS.ProcessEnv = {}) => baseBuildEnv({ CARGO_TARGET_DIR: workspace.cargoTargetDir, ...extra });
       await timeGitInstallStage("download source", () => runGitHubCurl(["--fail", "--silent", "--show-error", "--location", "--output", archivePath, `https://codeload.github.com/${repo}/tar.gz/${sha}`], runCommand, { maxBuffer: 4 * 1024 * 1024 }));
       await timeGitInstallStage("extract source", () => runCommand("tar", ["-xzf", archivePath, "--strip-components=1", "-C", checkoutPath], { maxBuffer: 4 * 1024 * 1024 }));
+      await timeGitInstallStage("compare Rust sources", async () => stampCargoSources(checkoutPath, workspace.cargoSourceStamps));
       await timeGitInstallStage("prepare pnpm", () => runCommand("corepack", ["enable", "pnpm", "--install-directory", pnpmShimDir], { cwd: checkoutPath, env: buildEnv(), maxBuffer: 4 * 1024 * 1024 }));
       await timeGitInstallStage("install dependencies", () => runCommand("corepack", ["pnpm", "install", "--frozen-lockfile"], { cwd: checkoutPath, env: buildEnv({ CI: "true" }), maxBuffer: 32 * 1024 * 1024 }));
       await timeGitInstallStage("build CLI", () => runCommand("bash", ["scripts/build-npm.sh", "--skip-checks", "--skip-typecheck"], { cwd: checkoutPath, env: buildEnv(), maxBuffer: 32 * 1024 * 1024 }));
