@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
+import { finishedBackupArchives } from "@paperclipai/db";
 
 export type DatabaseBackupHealthWarningCode =
   | "database_backup_check_failed"
@@ -81,8 +82,7 @@ function readLastFailure(alertFiles: string[]) {
 function findLatestBackup(backupDir: string, nowMs: number) {
   if (!existsSync(backupDir)) return null;
 
-  const candidates = readdirSync(backupDir)
-    .filter((name) => name.endsWith(".sql.gz"))
+  const candidates = finishedBackupArchives(readdirSync(backupDir))
     .map((name) => {
       const fullPath = join(backupDir, name);
       const stat = statSync(fullPath);

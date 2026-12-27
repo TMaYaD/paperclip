@@ -108,6 +108,58 @@ describeEmbeddedPostgres("runDatabaseBackup", () => {
     }
   }, EMBEDDED_POSTGRES_TEST_TIMEOUT_MS);
 
+  it("publishes only finished dumps and never lets an interrupted one hold a retention slot", async () => {
+    const connectionString = await createTempDatabase();
+    const backupDir = createTempDir("backup-publish-");
+    const fixtureDir = createTempDir("backup-publish-bin-");
+    const listing = path.join(fixtureDir, "listing");
+    const executable = path.join(fixtureDir, "pg-dump-fixture");
+    // Records what a crash would leave behind while pg_dump is still writing.
+    fs.writeFileSync(executable, `#!/bin/sh\nls '${backupDir}' > '${listing}'\nprintf 'SELECT 1;\\n'\n`, { mode: 0o700 });
+
+    const put = (name: string, at: number) => {
+      const file = path.join(backupDir, name);
+      fs.writeFileSync(file, name);
+      fs.utimesSync(file, new Date(at), new Date(at));
+    };
+    const hour = 60 * 60 * 1000;
+    // Midweek, 7 to 13 days ago: the weekly tier, with both dumps in one ISO week.
+    const midweek = new Date(Date.now() - 10 * 24 * hour);
+    midweek.setDate(midweek.getDate() + 3 - (midweek.getDay() || 7));
+    midweek.setHours(12, 0, 0, 0);
+    put("paperclip-good.sql.gz", midweek.getTime());
+    // Releases before atomic publishing left this pair when a dump was killed.
+    put("paperclip-killed.sql", midweek.getTime() + hour);
+    put("paperclip-killed.sql.gz", midweek.getTime() + hour);
+    put("paperclip-stale.sql.gz.partial", Date.now() - 48 * hour);
+    put("paperclip-running.sql.gz.partial", Date.now() - hour);
+    put("other-stale.sql.gz.partial", Date.now() - 48 * hour);
+
+    const previous = process.env.PAPERCLIP_PG_DUMP_PATH;
+    process.env.PAPERCLIP_PG_DUMP_PATH = executable;
+    try {
+      const before = fs.readdirSync(backupDir);
+      const result = await runDatabaseBackup({
+        connectionString, backupDir,
+        retention: { dailyDays: 1, weeklyWeeks: 4, monthlyMonths: 1 },
+      });
+      const during = fs.readFileSync(listing, "utf8").trim().split("\n").filter((name) => !before.includes(name));
+      expect(during.length).toBeGreaterThan(0);
+      expect(during.every((name) => name.endsWith(".partial"))).toBe(true);
+      expect(gunzipSync(fs.readFileSync(result.backupFile)).toString()).toBe("SELECT 1;\n");
+      expect(fs.readdirSync(backupDir).sort()).toEqual([
+        "other-stale.sql.gz.partial",
+        path.basename(result.backupFile),
+        "paperclip-good.sql.gz",
+        "paperclip-running.sql.gz.partial",
+      ].sort());
+      expect(result.prunedCount).toBe(2);
+    } finally {
+      if (previous === undefined) delete process.env.PAPERCLIP_PG_DUMP_PATH;
+      else process.env.PAPERCLIP_PG_DUMP_PATH = previous;
+    }
+  }, EMBEDDED_POSTGRES_TEST_TIMEOUT_MS);
+
   it("preserves identity generation, sequence options and progress in JavaScript backups", async () => {
     const source = await createTempDatabase();
     const target = await createSiblingDatabase(source, "identity_restore_target");

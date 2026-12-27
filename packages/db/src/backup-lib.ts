@@ -1,4 +1,4 @@
-import { createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, statSync, unlinkSync } from "node:fs";
+import { createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, renameSync, statSync, unlinkSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { spawn } from "node:child_process";
@@ -117,12 +117,50 @@ function monthlyRetentionCutoff(nowMs: number, monthlyMonths: number): number {
   return Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - months, 1);
 }
 
+/** Unfinished files carry this suffix, so nothing mistakes one for a backup. */
+const PARTIAL_SUFFIX = ".partial";
+/** A live dump keeps its partial file fresh. This leaves room for a slow one in another process. */
+const STALE_PARTIAL_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * The finished `.sql.gz` archives among `names`. Releases before atomic
+ * publishing wrote straight to the final name and removed the sibling `.sql`
+ * only on success, so an archive that still has one was interrupted.
+ */
+export function finishedBackupArchives(names: string[]): string[] {
+  const present = new Set(names);
+  return names.filter((name) => name.endsWith(".sql.gz") && !present.has(name.slice(0, -".gz".length)));
+}
+
+/** Persist the finished bytes, then give them their final name in one step. */
+async function publishBackupFile(partialFile: string, backupFile: string): Promise<void> {
+  const file = await openFile(partialFile, "r+");
+  try {
+    await file.sync();
+  } finally {
+    await file.close();
+  }
+  renameSync(partialFile, backupFile);
+}
+
+function removeStalePartials(backupDir: string, filenamePrefix: string): void {
+  for (const name of readdirSync(backupDir)) {
+    if (!name.startsWith(`${filenamePrefix}-`) || !name.endsWith(PARTIAL_SUFFIX)) continue;
+    const fullPath = resolve(backupDir, name);
+    try {
+      if (statSync(fullPath).mtimeMs < Date.now() - STALE_PARTIAL_MS) unlinkSync(fullPath);
+    } catch {
+      // Another process may have published or removed it. The next backup retries.
+    }
+  }
+}
+
 /**
  * Tiered backup pruning:
  * - Daily tier: keep ALL backups from the last `dailyDays` days
  * - Weekly tier: keep the NEWEST backup per calendar week for `weeklyWeeks` weeks
  * - Monthly tier: keep the NEWEST backup per calendar month for `monthlyMonths` months
- * - Everything else is deleted
+ * - Everything else is deleted, including interrupted dumps past the daily tier
  */
 function pruneOldBackups(backupDir: string, retention: BackupRetentionPolicy, filenamePrefix: string): number {
   if (!existsSync(backupDir)) return 0;
@@ -132,15 +170,19 @@ function pruneOldBackups(backupDir: string, retention: BackupRetentionPolicy, fi
   const weeklyCutoff = now - Math.max(1, retention.weeklyWeeks) * 7 * 24 * 60 * 60 * 1000;
   const monthlyCutoff = monthlyRetentionCutoff(now, retention.monthlyMonths);
 
-  type BackupEntry = { name: string; fullPath: string; mtimeMs: number };
+  type BackupEntry = { name: string; fullPath: string; mtimeMs: number; interrupted: boolean };
   const entries: BackupEntry[] = [];
 
-  for (const name of readdirSync(backupDir)) {
+  const names = readdirSync(backupDir);
+  const present = new Set(names);
+  const finished = new Set(finishedBackupArchives(names));
+  for (const name of names) {
     if (!name.startsWith(`${filenamePrefix}-`)) continue;
     if (!name.endsWith(".sql") && !name.endsWith(".sql.gz")) continue;
     const fullPath = resolve(backupDir, name);
     const stat = statSync(fullPath);
-    entries.push({ name, fullPath, mtimeMs: stat.mtimeMs });
+    const interrupted = name.endsWith(".sql.gz") ? !finished.has(name) : present.has(`${name}.gz`);
+    entries.push({ name, fullPath, mtimeMs: stat.mtimeMs, interrupted });
   }
 
   // Sort newest first so the first entry per week/month bucket is the one we keep
@@ -153,6 +195,12 @@ function pruneOldBackups(backupDir: string, retention: BackupRetentionPolicy, fi
   for (const entry of entries) {
     // Daily tier — keep everything within dailyDays
     if (entry.mtimeMs >= dailyCutoff) continue;
+
+    // An interrupted dump must not take a slot from a restorable one
+    if (entry.interrupted) {
+      toDelete.push(entry.fullPath);
+      continue;
+    }
 
     const date = new Date(entry.mtimeMs);
     const week = isoWeekKey(date);
@@ -551,8 +599,11 @@ export async function runDatabaseBackup(opts: RunDatabaseBackupOptions): Promise
   // Initial and final sleep checks can run within the same second. A failed
   // second checkpoint must never overwrite the first verified recovery point.
   const checkpointSuffix = opts.verifyBeforePrune ? `-${randomUUID()}` : "";
-  const sqlFile = resolve(opts.backupDir, `${filenamePrefix}-${timestamp()}${checkpointSuffix}.sql`);
-  const backupFile = `${sqlFile}.gz`;
+  const backupBase = resolve(opts.backupDir, `${filenamePrefix}-${timestamp()}${checkpointSuffix}.sql`);
+  const backupFile = `${backupBase}.gz`;
+  const sqlFile = `${backupBase}${PARTIAL_SUFFIX}`;
+  const partialBackupFile = `${backupFile}${PARTIAL_SUFFIX}`;
+  removeStalePartials(opts.backupDir, filenamePrefix);
   const writer = createBufferedTextFileWriter(sqlFile);
 
   try {
@@ -563,13 +614,13 @@ export async function runDatabaseBackup(opts: RunDatabaseBackupOptions): Promise
         await closeSql();
         await runPgDumpBackup({
           connectionString: opts.connectionString,
-          backupFile,
+          backupFile: partialBackupFile,
           connectTimeout,
         });
         dumped = true;
       } catch (error) {
-        if (existsSync(backupFile)) {
-          try { unlinkSync(backupFile); } catch { /* ignore */ }
+        if (existsSync(partialBackupFile)) {
+          try { unlinkSync(partialBackupFile); } catch { /* ignore */ }
         }
         if (backupEngine === "pg_dump") {
           throw error;
@@ -583,6 +634,7 @@ export async function runDatabaseBackup(opts: RunDatabaseBackupOptions): Promise
         // pg_dump succeeds, archive verification or persistence failures
         // must retain their original error and must not reuse a closed writer.
         await writer.abort();
+        await publishBackupFile(partialBackupFile, backupFile);
         const sizeBytes = statSync(backupFile).size;
         await opts.verifyBeforePrune?.(backupFile);
         const prunedCount = pruneOldBackups(opts.backupDir, retention, filenamePrefix);
@@ -1069,9 +1121,10 @@ export async function runDatabaseBackup(opts: RunDatabaseBackupOptions): Promise
 
     // Compress the SQL file with gzip
     const sqlReadStream = createReadStream(sqlFile);
-    const gzWriteStream = createWriteStream(backupFile);
+    const gzWriteStream = createWriteStream(partialBackupFile);
     await pipeline(sqlReadStream, createGzip(), gzWriteStream);
     unlinkSync(sqlFile);
+    await publishBackupFile(partialBackupFile, backupFile);
 
     const sizeBytes = statSync(backupFile).size;
     await opts.verifyBeforePrune?.(backupFile);
@@ -1084,11 +1137,10 @@ export async function runDatabaseBackup(opts: RunDatabaseBackupOptions): Promise
     };
   } catch (error) {
     await writer.abort();
-    if (existsSync(backupFile)) {
-      try { unlinkSync(backupFile); } catch { /* ignore */ }
-    }
-    if (existsSync(sqlFile)) {
-      try { unlinkSync(sqlFile); } catch { /* ignore */ }
+    for (const file of [backupFile, partialBackupFile, sqlFile]) {
+      if (existsSync(file)) {
+        try { unlinkSync(file); } catch { /* ignore */ }
+      }
     }
     throw error;
   } finally {
