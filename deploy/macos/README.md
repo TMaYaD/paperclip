@@ -39,7 +39,7 @@ authentication separately.
 ## Deployment behavior
 
 gitmon monitors the selected branch. On an update, `deploy.sh` compares the
-checkout revision with the installed payload, attempts a database backup,
+checkout revision with the installed payload, makes sure of a recent database backup,
 installs the revision, waits for a quiet period, and restarts the application.
 It checks `/api/health` and restores the previous payload if startup fails.
 Payload rollback does not undo database migrations.
@@ -50,6 +50,11 @@ build packages: tests, docs, rules, maps, CI, and this directory. Any other path
 deploys, and so does an installed revision that the service is not running yet.
 `/api/health` therefore keeps reporting the older revision until the next deploy.
 Add a path to `unshipped_path` only if no build step reads or copies it.
+
+For the backup, `deploy.sh` reuses a finished automatic dump that started at most 90
+minutes ago (`PAPERCLIP_DEPLOY_BACKUP_MAX_AGE_MINUTES`; `0` always takes a new one).
+If the server is writing a dump, the deploy waits for it, for up to two hours
+(`PAPERCLIP_DEPLOY_BACKUP_MAX_WAIT`, in seconds). Otherwise it takes its own dump.
 
 `PAPERCLIP_DEPLOY_REPO` and `PAPERCLIP_DEPLOY_API_BASE` are required. The generated
 plist supplies them from the private JSON. Other settings include
