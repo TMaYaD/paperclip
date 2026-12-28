@@ -2,13 +2,13 @@
 // Run with: node --test deploy/macos/physical-backup.test.mjs
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
-import { archive, prune, segmentAt } from "./physical-backup.mjs";
+import { archive, check, isDue, prune, segmentAt } from "./physical-backup.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const segment = (number) => `0000000100000000${number.toString(16).toUpperCase().padStart(8, "0")}`;
@@ -108,12 +108,67 @@ test("publishes only a verified copy, keeps the previous one on failure, and doe
   assert.match(bad.stderr, /checksum mismatch/);
   assert.deepEqual(readdirSync(path.join(root, "base")), [copy]);
   assert.equal(existsSync(path.join(root, ".run.lock")), false);
+  assert.match(readFileSync(path.join(root, ".last-failure"), "utf8"), /checksum mismatch/);
 
   writeFileSync(path.join(root, ".run.lock"), String(process.pid));
   assert.match(run().stderr, /another copy is running/);
 }));
 
-test("renders the daily job without the deploy settings", () => withRoot((root) => {
+test("reports what would break a restore, then clears its own report", () => withRoot((root) => {
+  const dataDir = path.join(root, "db");
+  const queue = path.join(dataDir, "pg_wal/archive_status");
+  mkdirSync(queue, { recursive: true });
+  const options = { root, dataDir, minFreeBytes: 1, alertFile: path.join(root, "health/alert") };
+  const at = (file, hoursAgo) => { const time = new Date(NOW - hoursAgo * 3_600_000); writeFileSync(file, "", { flag: "a" }); utimesSync(file, time, time); };
+  const report = () => { check(options, NOW); return existsSync(options.alertFile) ? readFileSync(options.alertFile, "utf8") : ""; };
+  assert.equal(report(), "", "not enabled");
+  at(path.join(root, ".enabled"), 10);
+  assert.equal(report(), "", "the first copy is not late yet");
+  at(path.join(root, ".enabled"), 100);
+  assert.match(report(), /^Physical backups: there is no full copy\n$/);
+
+  // Segment numbers continue from ...FF to the next ...00.
+  addCopy(root, "20260120T040000Z", 0xfe);
+  const next = "000000010000000100000000";
+  addWal(root, segment(0xfe), segment(0xff), next);
+  at(path.join(queue, `${segment(1)}.ready`), 0.1);
+  assert.equal(report(), "", "healthy");
+
+  at(path.join(queue, `${segment(1)}.ready`), 1);
+  assert.match(report(), /1 files wait, the oldest for 60 minutes/);
+  rmSync(path.join(queue, `${segment(1)}.ready`));
+  rmSync(path.join(root, "wal", `${segment(0xff)}.gz`));
+  assert.match(report(), /1 gap/);
+  addWal(root, segment(0xff));
+  rmSync(path.join(root, "wal", `${segment(0xfe)}.gz`));
+  assert.match(report(), /newest copy needs is not archived/);
+  addWal(root, segment(0xfe));
+  writeFileSync(path.join(root, ".last-failure"), "disk full");
+  assert.match(report(), /last full copy failed: disk full/);
+  rmSync(path.join(root, ".last-failure"));
+  assert.equal(report(), "");
+
+  writeFileSync(options.alertFile, "another tool failed");
+  rmSync(queue, { recursive: true });
+  assert.equal(report(), "another tool failed");
+}));
+
+test("a copy is due once a day in the chosen hour, or at once after a missed day", () => withRoot((root) => {
+  const day = (hour, minute = 0, date = 20) => new Date(2026, 0, date, hour, minute);
+  const name = (time) => time.toISOString().replace(/[-:]|\.\d+/g, "");
+  const due = (now) => isDue({ root, hour: 4 }, now);
+  assert.equal(due(day(4)), false, "not enabled");
+  writeFileSync(path.join(root, ".enabled"), "");
+  assert.equal(due(day(12)), true, "no copy yet");
+  mkdirSync(path.join(root, "base", name(day(4, 10, 19))));
+  assert.equal(due(day(3, 50)), false);
+  assert.equal(due(day(4, 5)), true);
+  mkdirSync(path.join(root, "base", name(day(4, 5))));
+  assert.equal(due(day(4, 20)), false);
+  assert.equal(due(day(7, 0, 21)), true, "missed the hour");
+}));
+
+test("renders the job without the deploy settings", () => withRoot((root) => {
   const config = JSON.parse(readFileSync(path.join(here, "config.example.json"), "utf8"));
   const values = { ...config, user: "u", group: "g", home: "/h", checkout: "/c", gitmon_bin: "/g", path: "/bin", repo: "o/r", api_base: "http://h" };
   const render = (extra) => {
@@ -124,8 +179,8 @@ test("renders the daily job without the deploy settings", () => withRoot((root) 
   };
   const { status, stderr, plist } = render({});
   assert.equal(status, 0, stderr);
-  assert.match(plist, /<string>\/c\/deploy\/macos\/physical-backup\.mjs<\/string>\s*<string>run<\/string>/);
-  assert.match(plist, /<key>Hour<\/key>\s*<integer>4<\/integer>/);
+  assert.match(plist, /<string>\/c\/deploy\/macos\/physical-backup\.mjs<\/string>\s*<string>tick<\/string>/);
+  assert.match(plist, /<key>PAPERCLIP_PHYSICAL_BACKUP_HOUR<\/key>\s*<string>4<\/string>/);
   assert.doesNotMatch(plist, /PAPERCLIP_DEPLOY/);
   assert.notEqual(render({ physical_backup_hour: 24 }).status, 0);
 }));

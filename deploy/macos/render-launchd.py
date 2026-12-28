@@ -66,12 +66,13 @@ def render(config):
 
 
 def render_backup(config):
-    """The daily physical backup, with the same account and environment as gitmon."""
+    """The physical backup job, with the same account and environment as gitmon."""
     job = render(config)
-    hour, minute = config.get("physical_backup_hour", 4), config.get("physical_backup_minute", 23)
-    if type(hour) is not int or type(minute) is not int or not (0 <= hour <= 23 and 0 <= minute <= 59):
-        raise ValueError("physical_backup_hour and physical_backup_minute must be a time of day")
+    hour = config.get("physical_backup_hour", 4)
+    if type(hour) is not int or not 0 <= hour <= 23:
+        raise ValueError("physical_backup_hour must be from 0 to 23")
     env = {key: job["EnvironmentVariables"][key] for key in ("HOME", "PATH", "PAPERCLIP_HOME", "PAPERCLIP_INSTANCE_ID")}
+    env["PAPERCLIP_PHYSICAL_BACKUP_HOUR"] = str(hour)
     logs = Path(job["StandardOutPath"]).parent
     return {
         "Label": "ing.paperclip.physical-backup",
@@ -79,9 +80,11 @@ def render_backup(config):
         "GroupName": job["GroupName"],
         "WorkingDirectory": job["WorkingDirectory"],
         "ProgramArguments": ["/usr/bin/env", "node",
-                             str(Path(config["checkout"]) / "deploy" / "macos" / "physical-backup.mjs"), "run"],
+                             str(Path(config["checkout"]) / "deploy" / "macos" / "physical-backup.mjs"), "tick"],
         "EnvironmentVariables": env,
-        "StartCalendarInterval": {"Hour": hour, "Minute": minute},
+        # Each run checks the backups, and takes the daily copy when it is due.
+        "RunAtLoad": True,
+        "StartInterval": 900,
         # Slower, but it yields to the server and to agents.
         "ProcessType": "Background",
         "StandardOutPath": str(logs / "physical-backup.log"),

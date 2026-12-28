@@ -132,8 +132,9 @@ from the same major version as the embedded server and built with zstd.
    node deploy/macos/physical-backup.mjs enable
    ```
 
-2. Render the daily job, then install and bootstrap it as in steps 5 and 6 above.
-   `physical_backup_hour` and `physical_backup_minute` set the local time (default 04:23):
+2. Render the job, then install and bootstrap it as in steps 5 and 6 above. It runs
+   every 15 minutes, takes the daily copy in the local hour `physical_backup_hour`
+   (default `4`, or as soon as it can after a missed day), and checks the backups:
 
    ```sh
    python3 deploy/macos/render-launchd.py --job physical-backup /private/config/deployment.json /private/config/ing.paperclip.physical-backup.plist
@@ -147,7 +148,7 @@ or the local secrets key.
 
 PostgreSQL archives at least once a minute while there are writes. It keeps and
 retries each WAL file that it cannot archive, which uses disk space until archiving
-works again: check `SELECT * FROM pg_stat_archiver`. The server runs a private copy of
+works again. The server runs a private copy of
 the script in the backup directory, so a changing checkout does not affect it. The
 daily job updates that copy.
 
@@ -157,6 +158,15 @@ daily job updates that copy.
 | `PAPERCLIP_PHYSICAL_BACKUP_RETENTION_DAYS` | `7` | How far back a restore can reach. |
 | `PAPERCLIP_PHYSICAL_BACKUP_MAX_GB` | `60` | Above this, the oldest copies go first. The newest one always stays. |
 | `PAPERCLIP_PHYSICAL_BACKUP_MIN_FREE_GB` | `10` | A copy does not start with less free space. |
+
+The job reports problems in `/api/health` as `database_backup_last_failure`, and
+removes the report when they are resolved. It reports a full copy that failed or is
+older than 36 hours, WAL that waits more than 15 minutes, a gap in the WAL archive,
+and low disk space. Run `node deploy/macos/physical-backup.mjs check` to see them. The
+report uses `data/health/db-backup-to-s3.failure`, a file name that the server already
+looks for. If another tool uses that file, the job only logs the problem. If
+`PAPERCLIP_DB_BACKUP_ALERT_FILE` or the dump directory is changed for the server,
+check that the server still reads this file.
 
 `node deploy/macos/physical-backup.mjs disable` stops archiving and deletes nothing.
 
