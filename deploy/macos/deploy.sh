@@ -492,7 +492,7 @@ build_revision() {
   restore_runtimes "$runtimes" "$old_payload" "$payload"
 }
 
-# The build runs in its own process group, so it can be paused as a whole.
+# The build runs in its own process group, which gitmon and the worker do not signal.
 start_builder() {
   building="$1"
   set -m
@@ -501,22 +501,50 @@ start_builder() {
   set +m
   record_process "$BUILDER_RECORD" "$builder_pid" "$1"
 }
-pause_builder() { [ -z "$building" ] || kill -STOP -- "-$builder_pid" 2>/dev/null || true; }
-resume_builder() { [ -z "$building" ] || kill -CONT -- "-$builder_pid" 2>/dev/null || true; }
+
+# Print the process groups of process $1 and everything below it. One group is not
+# enough: pnpm runs each package's build, with its compilers, in a group of its own.
+process_groups() {
+  ps -Ao pid=,ppid=,pgid= | awk -v root="$1" '
+    { parent[$1] = $2; group[$1] = $3 }
+    END {
+      for (pid in parent) {
+        up = pid
+        while (up != root && up > 1 && (up in parent)) up = parent[up]
+        if (up == root) print group[pid]
+      }
+    }' | sort -un
+}
+signal_groups() {
+  local group
+  for group in $2; do kill "-$1" -- "-$group" 2>/dev/null || true; done
+}
+
+# Repeat until nothing new shows up: a process can start another before it stops.
+pause_builder() {
+  local groups="" known="none"
+  [ -n "$building" ] || return 0
+  while groups=$(process_groups "$builder_pid") && [ "$groups" != "$known" ]; do
+    signal_groups STOP "$groups"
+    known="$groups"
+  done
+}
+resume_builder() { [ -z "$building" ] || signal_groups CONT "$(process_groups "$builder_pid")"; }
 
 # End a build that this worker, or an earlier one that was killed, left behind.
 # A paused build would otherwise hold the installer's build lock forever.
 stop_recorded_builder() {
-  local pid i
+  local pid groups
   if pid=$(live_process "$BUILDER_RECORD"); then
-    pid=${pid%% *}
-    kill -TERM -- "-$pid" 2>/dev/null || true
-    kill -CONT -- "-$pid" 2>/dev/null || true
-    for i in 1 2 3 4 5 6 7 8 9 10; do
-      kill -0 -- "-$pid" 2>/dev/null || break
-      sleep 0.2
-    done
-    kill -KILL -- "-$pid" 2>/dev/null || true
+    building="${pid#* }"
+    builder_pid="${pid%% *}"
+    # Paused, it cannot start anything that the signals below would miss.
+    pause_builder
+    groups=$(process_groups "$builder_pid")
+    signal_groups TERM "$groups"
+    signal_groups CONT "$groups"
+    sleep 1
+    signal_groups KILL "$groups"
   fi
   rm -f "$BUILDER_RECORD" "$BUILDER_RECORD.toolchain"
 }

@@ -59,7 +59,11 @@ cli="$HOME/.paperclip/cli"
 payload="$cli/installs/git/$(printf %.12s "$3")"
 if [ ! -d "$payload" ]; then
   echo "build $3" >> "$TEST_ROOT/log"
-  while [ ! -e "$TEST_ROOT/$3.go" ]; do echo x >> "$TEST_ROOT/$3.ticks"; sleep 0.1; done
+  # As in a real build, the compilers run in a process group of their own.
+  set -m
+  (while [ -d "$TEST_ROOT" ] && [ ! -e "$TEST_ROOT/$3.go" ]; do echo x >> "$TEST_ROOT/$3.ticks"; sleep 0.1; done) &
+  set +m
+  wait $!
   [ ! -e "$TEST_ROOT/$3.fail" ] || exit 1
   mkdir -p "$payload"
   echo "built $3" >> "$TEST_ROOT/log"
@@ -267,17 +271,45 @@ test("stopping the worker stops its build, and a build left by a killed worker i
   await run.until(() => run.ticks(first) > 0, "the first build");
   let builder = pid(".deploy-builder");
   process.kill(-pid(".deploy-worker"), "SIGTERM");
-  await run.until(() => !alive(builder), "the build to stop with its worker");
+  await run.until(() => !existsSync(path.join(run.cli, ".deploy-worker")), "the worker to end");
+  assert.equal(alive(builder), false, "the build outlived its worker");
+  const stopped = run.ticks(first);
+  await delay(500);
+  assert.equal(run.ticks(first), stopped, "a compiler outlived its build");
 
   let second;
   [second, gitmon] = await push(run, gitmon, "two");
   await run.until(() => run.ticks(second) > 0, "the second build");
   builder = pid(".deploy-builder");
-  process.kill(-builder, "SIGSTOP");
   process.kill(-pid(".deploy-worker"), "SIGKILL");
   const [third] = await push(run, gitmon, "three");
   await run.until(has(run, `build ${third}`), "the third build");
   assert.equal(alive(builder), false);
+  const cleared = run.ticks(second);
+  await delay(500);
+  assert.equal(run.ticks(second), cleared, "a compiler outlived its build");
+}));
+
+test("a worker killed during a restart leaves no paused build that blocks the next one", () => withDeployment(async (run) => {
+  run.touch("busy");
+  run.touch("hold-restart");
+  const first = run.commit("one");
+  run.touch(`${first}.go`);
+  let gitmon = run.start();
+  await run.until(() => run.output().includes(`payload ${first} built; waiting`), "the first payload to wait");
+  let second;
+  [second, gitmon] = await push(run, gitmon, "two");
+  await run.until(() => run.ticks(second) > 0, "the second build");
+  run.remove("busy");
+  await run.until(() => run.exists("restarting"), "the restart to begin");
+  process.kill(-Number(readFileSync(path.join(run.cli, ".deploy-worker"), "utf8").split("\n")[0]), "SIGKILL");
+  run.remove("hold-restart");
+  const [third] = await push(run, gitmon, "three");
+  run.touch(`${third}.go`);
+  await run.until(has(run, `restarted ${third}`), "the last restart");
+  const cleared = run.ticks(second);
+  await delay(500);
+  assert.equal(run.ticks(second), cleared, "a compiler outlived its build");
 }));
 
 test("a failing revision is not retried once a newer one is waiting", async () => {
