@@ -89,7 +89,7 @@ Only board users can set or change a budget.
 
 ### In the UI
 
-- **All budgets** — select **Costs** in the sidebar, then open **Budgets**. The page lists each budget that exists and each open budget incident.
+- **All budgets** — select **Limits** in the sidebar, then open **Budgets**. The page lists each budget that exists and each open budget incident.
 - **Agent budget** — open the agent's page and select **Budget**.
 - **Project budget** — open the project's page and select the **Budget** tab.
 

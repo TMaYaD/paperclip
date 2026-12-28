@@ -37,6 +37,7 @@ import { NotFoundPage } from "./pages/NotFound";
 import { useCompany } from "./context/CompanyContext";
 import { useDialogActions, useDialogState } from "./context/DialogContext";
 import { loadLastInboxTab } from "./lib/inbox";
+import { lastLimitsSection, limitsSectionHref } from "./lib/limits-navigation";
 import { TASK_VIEW_PARAM, taskViewForInboxTab, type TaskViewKey } from "./lib/task-views";
 import {
   isOnboardingWizardActive,
@@ -106,7 +107,7 @@ const WhatNeedsMe = lazy(() => import("./pages/WhatNeedsMe").then((module) => ({
 const DecisionQueuePage = lazy(() => import("./pages/DecisionQueuePage").then((module) => ({ default: module.DecisionQueuePage })));
 const BoardChat = lazy(() => import("./pages/BoardChat").then((module) => ({ default: module.BoardChat })));
 const CompanySettings = lazy(() => import("./pages/CompanySettings").then((module) => ({ default: module.CompanySettings })));
-const CompanyResourceLimits = lazy(() => import("./pages/CompanyResourceLimits").then((module) => ({ default: module.CompanyResourceLimits })));
+const Limits = lazy(() => import("./pages/Limits").then((module) => ({ default: module.Limits })));
 const CompanyConnections = lazy(() => import("./pages/CompanyConnections").then((module) => ({ default: module.CompanyConnections })));
 const CompanyEnvironments = lazy(() => import("./pages/CompanyEnvironments").then((module) => ({ default: module.CompanyEnvironments })));
 const CompanySettingsPluginPage = lazy(() => import("./pages/CompanySettingsPluginPage").then((module) => ({ default: module.CompanySettingsPluginPage })));
@@ -175,7 +176,7 @@ function boardRoutes(streamlinedUiEnabled: boolean, combinedInboxTasksEnabled: b
       <Route path="companies" element={<Companies />} />
       <Route path="company/settings" element={<CompanySettings />} />
       <Route path="company/settings/connections" element={<CompanyConnections />} />
-      <Route path="company/settings/resource-limits" element={<CompanyResourceLimits />} />
+      <Route path="company/settings/resource-limits" element={<AuditCompatibilityRedirect to="/limits/concurrency" />} />
       <Route path="company/settings/environments" element={<Navigate to="/company/settings/instance/environments" replace />} />
       <Route path="company/settings/cloud-upstream" element={<Navigate to="/company/export" replace />} />
       <Route element={<HiddenSettingsPageGate pageKey="company.members" />}>
@@ -396,7 +397,10 @@ function boardRoutes(streamlinedUiEnabled: boolean, combinedInboxTasksEnabled: b
       <Route path="activity/commentary" element={<AuditHub section="commentary" />} />
       <Route path="activity/runs" element={<AuditHub section="runs" />} />
       <Route path="activity/costs" element={<AuditHub section="costs" />} />
-      <Route path="activity/budgets" element={<AuditHub section="budgets" />} />
+      <Route path="activity/budgets" element={<AuditCompatibilityRedirect to="/limits/budgets" />} />
+      <Route path="limits" element={<LimitsIndexRedirect />} />
+      <Route path="limits/budgets" element={<Limits section="budgets" />} />
+      <Route path="limits/concurrency" element={<Limits section="concurrency" />} />
       <Route path="activity/timeline" element={<AuditHub section="timeline" />} />
       {streamlinedUiEnabled ? (
         <>
@@ -404,11 +408,11 @@ function boardRoutes(streamlinedUiEnabled: boolean, combinedInboxTasksEnabled: b
           <Route path="audit/activity" element={<AuditCompatibilityRedirect to="/activity" />} />
           <Route path="audit/runs" element={<AuditCompatibilityRedirect to="/activity/runs" />} />
           <Route path="audit/costs" element={<AuditCompatibilityRedirect to="/activity/costs" />} />
-          <Route path="audit/budgets" element={<AuditCompatibilityRedirect to="/activity/budgets" />} />
+          <Route path="audit/budgets" element={<AuditCompatibilityRedirect to="/limits/budgets" />} />
           <Route path="audit/timeline" element={<AuditCompatibilityRedirect to="/activity/timeline" />} />
           <Route path="runs" element={<AuditCompatibilityRedirect to="/activity/runs" />} />
           <Route path="costs" element={<AuditCompatibilityRedirect to="/activity/costs" />} />
-          <Route path="budgets" element={<AuditCompatibilityRedirect to="/activity/budgets" />} />
+          <Route path="budgets" element={<AuditCompatibilityRedirect to="/limits/budgets" />} />
         </>
       ) : (
         <>
@@ -697,6 +701,11 @@ function StatusCardsLegacyRedirect() {
   return <Navigate to={`${base}/status${cardId ? `/${cardId}` : ""}`} replace />;
 }
 
+/** `/limits` opens the section this browser used last. */
+function LimitsIndexRedirect() {
+  return <AuditCompatibilityRedirect to={limitsSectionHref(lastLimitsSection())} />;
+}
+
 function AuditCompatibilityRedirect({
   to,
   forceAgentMode = false,
@@ -857,6 +866,8 @@ export function App() {
               <Route path="budgets" element={<UnprefixedBoardRedirect />} />
             </>
           ) : null}
+          <Route path="limits" element={<UnprefixedBoardRedirect />} />
+          <Route path="limits/*" element={<UnprefixedBoardRedirect />} />
           <Route path="decisions" element={<UnprefixedBoardRedirect />} />
           <Route path="u/:userSlug" element={<UnprefixedBoardRedirect />} />
           <Route path="skills/studio" element={<UnprefixedBoardRedirect />} />

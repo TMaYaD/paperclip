@@ -287,7 +287,7 @@ export function ApprovalDetail() {
           )}
           {isBudgetApproval && approval.status === "pending" && (
             <p className="text-sm text-muted-foreground">
-              Resolve this budget stop from the budget controls on <Link to="/costs" className="underline underline-offset-2">/costs</Link>.
+              Resolve this budget stop from the budget controls on <Link to="/limits/budgets" className="underline underline-offset-2">Budgets</Link>.
             </p>
           )}
           {approval.status === "pending" && (
