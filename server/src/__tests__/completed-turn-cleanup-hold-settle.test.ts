@@ -17,6 +17,7 @@ import {
   nativeRunFinalizations,
   workspaceOperations,
 } from "@paperclipai/db";
+import { drainHeartbeatRunsToQuiescence } from "./helpers/drain-heartbeat-runs.js";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 import { currentControllerBootId, currentProcessSpaceHash, currentProcessStartedAtMs } from "../services/controller-process-identity.js";
 import { getExecutionBlocker } from "../services/execution-blocker.js";
@@ -71,6 +72,9 @@ suite("completed-turn cleanup holds on the shared ownership path", () => {
   }, 30_000);
 
   afterEach(async () => {
+    // A delivered continuation starts its run in the background. Wait for that
+    // run, or its writes deadlock with the truncate below.
+    await drainHeartbeatRunsToQuiescence(db, heartbeatService(db));
     await db.delete(activityLog);
     await db.delete(issueRecoveryActions);
     await db.delete(workspaceOperations);
