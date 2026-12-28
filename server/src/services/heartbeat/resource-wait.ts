@@ -1,6 +1,6 @@
 import { heartbeatRuns, resourceSlotClaims, type Db } from "@paperclipai/db";
 import { and, eq, inArray, notInArray, sql } from "drizzle-orm";
-import { contendedPrioritisers, recordResourceWait, type ResourceSlotsFull } from "../../modules/resource-limits/index.js";
+import { contendedPrioritisers, leaveResourceWaits, recordResourceWait, type ResourceSlotsFull } from "../../modules/resource-limits/index.js";
 import { notifyQueuedRunDispatch } from "../run-dispatch-notifications.js";
 
 type RefusedRun = Pick<typeof heartbeatRuns.$inferSelect, "id" | "companyId">;
@@ -40,7 +40,7 @@ export async function leaveResourceQueues(db: Db, companyId: string, runIds: str
   if (!leaving) return;
   await db.transaction(async (tx) => {
     await notifyQueuedRunDispatch(tx, { companyId });
-    await tx.delete(resourceSlotClaims).where(waiting);
+    await leaveResourceWaits(tx as unknown as Db, { companyId, runIds });
   });
 }
 

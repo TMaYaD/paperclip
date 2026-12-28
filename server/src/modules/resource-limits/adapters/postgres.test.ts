@@ -2,15 +2,17 @@ import { randomUUID } from "node:crypto";
 import express from "express";
 import request from "supertest";
 import { activityLog, agents, companies, createDb, heartbeatRuns, issues, resourceLimits, resourceSlotClaims as claims } from "@paperclipai/db";
-import { and, eq } from "drizzle-orm";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { and, eq, sql } from "drizzle-orm";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "../../../__tests__/helpers/embedded-postgres.js";
 import { errorHandler } from "../../../middleware/index.js";
 import { resourceLimitRoutes } from "../../../routes/resource-limits.js";
+import { leaveResourceQueues } from "../../../services/heartbeat/resource-wait.js";
 import { listUndispatchedQueuedRuns } from "../../../services/queued-run-dispatch-liveness.js";
 import { createResourceLimits } from "../index.js";
 import {
-  ResourceSlotsFull, assertResourceSlotsFree, contendedPrioritisers, recordResourceWait, resourceWaitPlaces, runHoldsResourceSlot,
+  ResourceSlotsFull, assertResourceSlotsFree, contendedPrioritisers, orderResourceQueue, recordResourceWait, resourceWaitPlaces,
+  runHoldsResourceSlot,
 } from "./postgres.js";
 
 const support = await getEmbeddedPostgresTestSupport();
@@ -168,6 +170,92 @@ describe.skipIf(!support.supported)("resource limit storage", () => {
     // Another company's resource of the same key does not apply.
     const other = await company();
     expect(await claim(await queuedRun(await agent(other, ["builder"])))).toBe("running");
+  });
+
+  /** Resolves once another connection of this file's database waits for a lock. */
+  async function untilSomethingWaitsForALock() {
+    await vi.waitFor(async () => {
+      const [row] = await db.execute<{ waiting: number }>(sql`select count(*)::int as waiting from pg_stat_activity
+        where datname = current_database() and wait_event_type = 'Lock'`);
+      expect(row!.waiting).toBeGreaterThan(0);
+    }, { timeout: 5_000, interval: 20 });
+  }
+  async function contendedQueue(waiting: number) {
+    const companyId = await company();
+    const builder = await resource(companyId);
+    expect(await claim(await queuedRun(await agent(companyId)))).toBe("running");
+    const runs: Run[] = [];
+    for (let index = 0; index < waiting; index += 1) {
+      const run = await queuedRun(await agent(companyId));
+      expect(await claim(run)).toBe("waiting");
+      runs.push(run);
+    }
+    return { companyId, builder, runs };
+  }
+
+  // Either order of the two departures: one of them is the reverse of the order in which the save reaches the rows.
+  it.each([["first to last", false], ["last to first", true]])("saves an order without a deadlock while runs leave the queue, %s",
+    async (_name, reverse) => {
+      const { companyId, runs } = await contendedQueue(3);
+      const [one, other] = reverse ? [runs[2]!, runs[0]!] : [runs[0]!, runs[2]!];
+      let attempts = 0;
+      let saving!: ReturnType<typeof orderResourceQueue>;
+      await db.transaction(async (tx) => {
+        const leave = (run: Run) => recordResourceWait(tx as unknown as TestDb, { companyId, runId: run.id, resourceIds: [] });
+        await leave(one);
+        saving = orderResourceQueue(db, { companyId, key: "builder", runIds: runs.map(run => run.id) }, async () => { attempts += 1; });
+        saving.catch(() => {});
+        await untilSomethingWaitsForALock();
+        await leave(other);
+      });
+      expect(await saving).toMatchObject({ ranked: [runs[1]!.id], skipped: [runs[0]!.id, runs[2]!.id] });
+      expect(attempts).toBe(1);
+    });
+
+  it("makes a run that leaves every queue wait for the resource lock", async () => {
+    const { companyId, builder, runs } = await contendedQueue(1);
+    let leaving!: Promise<void>;
+    await db.transaction(async (tx) => {
+      await tx.select().from(resourceLimits).where(eq(resourceLimits.id, builder.id)).for("no key update");
+      leaving = leaveResourceQueues(db, companyId, [runs[0]!.id]);
+      leaving.catch(() => {});
+      await untilSomethingWaitsForALock();
+    });
+    await leaving;
+    expect(await rowsOf(runs[0]!)).toEqual([]);
+  });
+
+  it("records a refused run's wait without a deadlock while another server claims the same run", async () => {
+    const companyId = await company();
+    const builder = await resource(companyId);
+    const run = await queuedRun(await agent(companyId));
+    let parking!: ReturnType<typeof recordResourceWait>;
+    await db.transaction(async (tx) => {
+      // A claim locks its run first and the resource later.
+      await tx.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, run.id)).for("update");
+      parking = db.transaction(other => recordResourceWait(other as unknown as TestDb, { companyId, runId: run.id, resourceIds: [builder.id] }));
+      parking.catch(() => {});
+      await untilSomethingWaitsForALock();
+      await assertResourceSlotsFree(tx as unknown as TestDb, run, new Date());
+      await tx.update(heartbeatRuns).set({ status: "running" }).where(eq(heartbeatRuns.id, run.id));
+    });
+    expect(await parking).toEqual({ joinedResourceIds: [], leftResourceIds: [] });
+    expect(await rowsOf(run)).toEqual([{ state: "held", resourceId: builder.id }]);
+  });
+
+  it("repeats an order save that the database cancelled for a deadlock, and no other failure", async () => {
+    const { companyId, runs } = await contendedQueue(2);
+    const runIds = [runs[1]!.id, runs[0]!.id];
+    let attempts = 0;
+    const save = (code: string, failures: number) => orderResourceQueue(db, { companyId, key: "builder", runIds }, async () => {
+      attempts += 1;
+      if (attempts <= failures) throw new Error("Failed query", { cause: Object.assign(new Error("cancelled"), { code }) });
+    });
+    expect(await save("40P01", 1)).toMatchObject({ ranked: runIds, skipped: [] });
+    expect(attempts).toBe(2);
+    attempts = 0;
+    await expect(save("23505", 1)).rejects.toThrow("Failed query");
+    expect(attempts).toBe(1);
   });
 
   it("re-drives a waiting run only once its resource has a free slot", async () => {

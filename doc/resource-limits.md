@@ -47,6 +47,13 @@ resource, it leaves every resource queue (`leaveResourceQueues`) and dispatch
 runs again for the runs behind it. It takes a new place, with a new arrival time
 and no rank, when a claim next reaches the gate and is refused.
 
+Every transaction that writes `resource_slot_claims` first locks the rows of
+the resources it touches, in ascending ID order. The gate, a refused run that
+takes its place, a run that leaves a queue, a new order and an archive then take
+turns at one queue, so they cannot deadlock. A transaction that also locks a run
+locks the run first. A saved order is repeated if the database still cancels it
+for lock contention.
+
 Order of the queue: the prioritiser's rank (ranked runs first), then task
 priority, then arrival.
 
