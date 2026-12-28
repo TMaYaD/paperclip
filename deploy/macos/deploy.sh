@@ -17,6 +17,7 @@ API_BASE="${PAPERCLIP_DEPLOY_API_BASE:?Set PAPERCLIP_DEPLOY_API_BASE to the serv
 BUILD_WHEN="${PAPERCLIP_DEPLOY_BUILD_WHEN:-now}"
 QUIET_MINUTES="${PAPERCLIP_DEPLOY_QUIET_MINUTES:-2}"      # no run-log writes for this long
 QUIET_MAX_WAIT="${PAPERCLIP_DEPLOY_QUIET_MAX_WAIT:-7200}"  # seconds; 0 = wait forever
+QUIET_POLL="${PAPERCLIP_DEPLOY_QUIET_POLL:-30}"            # whole seconds between checks for a quiet window
 HEALTH_TIMEOUT="${PAPERCLIP_DEPLOY_HEALTH_TIMEOUT:-240}"   # seconds after a restart
 INSTALL_ATTEMPTS="${PAPERCLIP_DEPLOY_INSTALL_ATTEMPTS:-3}"
 BACKUP_MAX_AGE="${PAPERCLIP_DEPLOY_BACKUP_MAX_AGE_MINUTES:-90}"  # reuse a finished dump this recent; 0 = always dump
@@ -137,9 +138,26 @@ agent_activity() {
   echo "$procs $recent"
 }
 
+# With $1, the installed revision, the wait also ends when the service no longer has
+# to be left alone: it came back on $1 after a crash, or it does not come back.
 wait_for_quiet() {
-  local waited=0 procs recent
+  local waited=0 procs recent down_since=""
   while true; do
+    if [ -n "${1:-}" ]; then
+      if healthy; then
+        down_since=""
+        if [ "$(running_sha || true)" = "$1" ]; then
+          log "$DAEMON_LABEL already restarted on $1"
+          return 0
+        fi
+      else
+        down_since="${down_since:-$SECONDS}"
+        if [ $((SECONDS - down_since)) -ge "$HEALTH_TIMEOUT" ]; then
+          log "$DAEMON_LABEL has not been healthy for ${HEALTH_TIMEOUT}s; not waiting for a quiet window"
+          return 0
+        fi
+      fi
+    fi
     read -r procs recent <<<"$(agent_activity)"
     if [ "$procs" = 0 ] && [ "$recent" = 0 ]; then
       log "quiet window: no agent processes, no run activity for ${QUIET_MINUTES}m"
@@ -149,8 +167,8 @@ wait_for_quiet() {
       log "no quiet window within ${QUIET_MAX_WAIT}s (agents=$procs recent_runs=$recent); proceeding anyway"
       return 0
     fi
-    sleep 30
-    waited=$((waited + 30))
+    sleep "$QUIET_POLL"
+    waited=$((waited + QUIET_POLL))
   done
 }
 
@@ -501,7 +519,10 @@ fi
 restore_runtimes "$runtimes" "$old_payload"
 
 log "payload $target_sha installed; waiting for a quiet window to restart $DAEMON_LABEL"
-wait_for_quiet
+wait_for_quiet "$target_sha"
+if healthy && [ "$(running_sha || true)" = "$target_sha" ]; then
+  park "deployed $target_sha; $DAEMON_LABEL healthy; waiting for gitmon"
+fi
 log "restarting $DAEMON_LABEL"
 restart_daemon
 if wait_healthy; then
