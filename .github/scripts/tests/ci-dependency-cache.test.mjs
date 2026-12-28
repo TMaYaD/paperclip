@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DEPENDENCY_SCRIPT_INPUTS, cachePlan } from "../../../scripts/ci-dependency-cache.mjs";
@@ -177,6 +177,28 @@ test('replay-workspace-postinstall discovers repo hooks, runs workspace hooks be
     await assert.rejects(() => replayWorkspacePostinstalls(tmp, { ...process.env, ORDER_FILE: orderFile }), /postinstall in server exited with 3/);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('replay-workspace-postinstall waits for every started hook before it reports a failure', async () => {
+  const tmp = mkdtempSync(path.join(os.tmpdir(), 'replay-postinstall-wait-'));
+  try {
+    const hooks = {
+      'packages/slow': "setTimeout(() => require('node:fs').writeFileSync('finished', ''), 1000)",
+      server: 'process.exit(3)',
+    };
+    for (const [dir, code] of Object.entries(hooks)) {
+      mkdirSync(path.join(tmp, dir), { recursive: true });
+      writeFileSync(path.join(tmp, dir, 'hook.cjs'), code);
+      writeFileSync(path.join(tmp, dir, 'package.json'), JSON.stringify({
+        name: `@test/${path.basename(dir)}`,
+        scripts: { postinstall: 'node hook.cjs' },
+      }));
+    }
+    await assert.rejects(() => replayWorkspacePostinstalls(tmp), /postinstall in server exited with 3/);
+    assert.ok(existsSync(path.join(tmp, 'packages/slow/finished')), 'the slow hook was still running');
+  } finally {
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
   }
 });
 
