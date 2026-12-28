@@ -53,10 +53,15 @@ Payload rollback does not undo database migrations.
 
 Before the restart, `deploy.sh` starts a drain (`paperclipai instance drain start`). New
 agent runs then wait in the queue while the running ones finish. When no run is left, or
-after two hours (`PAPERCLIP_DEPLOY_DRAIN_MAX_WAIT`, in seconds, at most `85800`), the
+after 30 minutes (`PAPERCLIP_DEPLOY_DRAIN_MAX_WAIT`, in seconds, at most `85800`), the
 service restarts. The restart ends the drain, and the runs that waited start. If the
 deploy stops before the restart, it lifts the drain. A drain also expires by itself 10
 minutes after the longest wait.
+
+A run that is still active at the limit is interrupted and retried. The retry starts a new
+session. It finds the files and commits of the interrupted run, but it repeats work that was
+in progress, such as a test run. A longer limit interrupts fewer runs, but it holds all
+other agents for longer.
 
 The drain uses the CLI login of the deploy account, which must be an instance admin
 (`paperclipai connect`). If the drain cannot start, if somebody stops it
