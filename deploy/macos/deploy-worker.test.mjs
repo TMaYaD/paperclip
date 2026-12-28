@@ -32,10 +32,13 @@ function deployment() {
     chmodSync(path.join(bin, name), 0o755);
   };
   command("sudo", 'case "$*" in *kickstart*) echo "restarted" >> "$TEST_ROOT/log" ;; esac');
-  command("curl", `printf '{"status":"ok"}'`);
-  command("pgrep", "exit 1");
+  // The service reports the revision in "running" and is down while "down" exists.
+  command("curl", '[ ! -e "$TEST_ROOT/down" ] || exit 7; printf \'{"status":"ok","commit":"%s"}\' "$(cat "$TEST_ROOT/running" 2>/dev/null)"');
+  // Agents are busy while "busy" exists.
+  command("pgrep", '[ -e "$TEST_ROOT/busy" ] && echo 1');
   // An install blocks until the test creates "<sha>.go"; "<sha>.fail" makes it fail.
   command("paperclipai", `
+[ "$1" != update ] || echo rollback >> "$TEST_ROOT/log"
 [ "$1" = install ] || exit 0
 echo "install $3" >> "$TEST_ROOT/log"
 while [ ! -e "$TEST_ROOT/$3.go" ]; do sleep 0.1; done
@@ -53,8 +56,8 @@ echo "installed $3" >> "$TEST_ROOT/log"`);
   const lines = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : []);
   return {
     root, cli, commit, lines,
-    touch: (name) => writeFileSync(path.join(root, name), ""),
-    output: () => readFileSync(path.join(root, "output"), "utf8"),
+    touch: (name, text = "") => writeFileSync(path.join(root, name), text),
+    output: () => (existsSync(path.join(root, "output")) ? readFileSync(path.join(root, "output"), "utf8") : ""),
     start() {
       const child = spawn("bash", ["-c", 'exec bash "$0" >> "$TEST_ROOT/output" 2>&1', path.join(repo, "deploy/macos/deploy.sh")], {
         detached: true, stdio: "ignore",
@@ -62,6 +65,7 @@ echo "installed $3" >> "$TEST_ROOT/log"`);
           HOME: home, TEST_ROOT: root, PATH: `${bin}:${path.dirname(process.execPath)}:/usr/bin:/bin:/usr/sbin:/sbin`,
           PAPERCLIPAI_BIN: path.join(bin, "paperclipai"), PAPERCLIP_DEPLOY_REPO: "o/r", PAPERCLIP_DEPLOY_API_BASE: "http://127.0.0.1:1",
           PAPERCLIP_DEPLOY_BUILD_RUNNER: "off", PAPERCLIP_DEPLOY_INSTALL_RETRY_DELAY: "0", PAPERCLIP_DEPLOY_WAIT_INTERVAL: "0.2",
+          PAPERCLIP_DEPLOY_QUIET_POLL: "1", PAPERCLIP_DEPLOY_HEALTH_TIMEOUT: "2",
         },
       });
       started.push(child);
@@ -134,6 +138,46 @@ test("a failing revision is not retried once a newer one is waiting", async () =
     run.touch(`${first}.go`);
     await run.until(() => run.lines().includes("restarted"), "the restart");
     assert.deepEqual(run.lines(), [`install ${first}`, `install ${second}`, `installed ${second}`, "restarted"]);
+  } finally {
+    run.cleanup();
+  }
+});
+
+test("a deploy ends when a crash already restarted the service on the new revision", async () => {
+  const run = deployment();
+  try {
+    run.touch("busy");
+    run.touch("running", "a".repeat(40));
+    const sha = run.commit("one");
+    run.touch(`${sha}.go`);
+    run.start();
+    await run.until(() => run.output().includes("waiting for a quiet window"), "the wait");
+    // A short outage, then the service is back on the revision it ran before.
+    run.touch("down");
+    await delay(700);
+    rmSync(path.join(run.root, "down"));
+    await delay(1500);
+    assert.doesNotMatch(run.output(), /already restarted|not waiting/);
+    run.touch("running", sha);
+    await run.until(() => run.output().includes(`deployed ${sha}`), "the end of the deploy");
+    assert.deepEqual(run.lines(), [`install ${sha}`, `installed ${sha}`]);
+  } finally {
+    run.cleanup();
+  }
+});
+
+test("a service that does not come back is restarted, then rolled back, while agents look busy", async () => {
+  const run = deployment();
+  try {
+    run.touch("busy");
+    run.touch("running", "a".repeat(40));
+    const sha = run.commit("one");
+    run.touch(`${sha}.go`);
+    run.start();
+    await run.until(() => run.output().includes("waiting for a quiet window"), "the wait");
+    run.touch("down");
+    await run.until(() => run.lines().includes("rollback"), "the rollback");
+    assert.deepEqual(run.lines().slice(0, 4), [`install ${sha}`, `installed ${sha}`, "restarted", "rollback"]);
   } finally {
     run.cleanup();
   }

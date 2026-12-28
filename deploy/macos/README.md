@@ -42,6 +42,13 @@ gitmon monitors the selected branch. On an update, `deploy.sh` compares the
 checkout revision with the installed payload, makes sure of a recent database backup,
 installs the revision, waits for a quiet period, and restarts the application.
 It checks `/api/health` and restores the previous payload if startup fails.
+
+The install already switches the active payload. A service that crashes or is restarted
+during the wait thus comes back on the new revision. The deploy notices this and ends
+without a second restart. If the service stays unhealthy for
+`PAPERCLIP_DEPLOY_HEALTH_TIMEOUT` seconds, the deploy stops waiting, restarts it, and
+restores the previous payload if that fails too.
+
 Payload rollback does not undo database migrations.
 
 A revision that changes nothing in the payload is not deployed. `deploy.sh` compares
