@@ -7,6 +7,8 @@
 //   physical-backup.mjs enable              archive WAL from the next server restart
 //   physical-backup.mjs disable             stop archiving
 //   physical-backup.mjs run [--fast]        take, verify and publish a full copy, then prune
+//   physical-backup.mjs check               report problems through /api/health
+//   physical-backup.mjs tick                run when a copy is due, then check (launchd runs this)
 //   physical-backup.mjs archive PATH NAME   store one WAL file (PostgreSQL runs this)
 import { spawnSync } from "node:child_process";
 import {
@@ -23,6 +25,7 @@ const SEGMENT_BYTES = 16 * 1024 * 1024;
 const GB = 1024 ** 3;
 // Segments, timeline history files and backup labels, as PostgreSQL names them.
 const WAL_NAME = /^[0-9A-F]{8}(?:[0-9A-F]{16}(?:\.partial|\.[0-9A-F]{8}\.backup)?|\.history)$/;
+const HOUR = 3_600_000;
 const COPY_NAME = /^\d{8}T\d{6}Z$/;
 
 const log = (message) => console.log(`[${new Date().toISOString()}] physical-backup: ${message}`);
@@ -39,6 +42,9 @@ function settings() {
   const config = JSON.parse(readFileSync(path.join(instance, "config.json"), "utf8"));
   if (config.database?.mode === "postgres") throw new Error("this instance uses an external database; back it up where it runs");
   return {
+    // The server shows this file as a backup failure for as long as it exists.
+    alertFile: path.join(instance, "data", "health", "db-backup-to-s3.failure"),
+    hour: Number(process.env.PAPERCLIP_PHYSICAL_BACKUP_HOUR || 4),
     root: process.env.PAPERCLIP_PHYSICAL_BACKUP_DIR || path.join(instance, "data", "physical-backups"),
     dataDir: (config.database?.embeddedPostgresDataDir || path.join(instance, "db")).replace(/^~(?=\/|$)/, homedir()),
     retentionDays: positive("PAPERCLIP_PHYSICAL_BACKUP_RETENTION_DAYS", 7),
@@ -181,6 +187,7 @@ export function run(options, { fast = false } = {}) {
     const base = path.join(root, "base");
     for (const name of readdirSync(base)) if (name.startsWith(".partial-")) rmSync(path.join(base, name), { recursive: true });
     const started = Date.now();
+    const failure = path.join(root, ".last-failure");
     const name = new Date(started).toISOString().replace(/[-:]|\.\d+/g, "");
     const partial = path.join(base, `.partial-${name}`);
     try {
@@ -190,8 +197,10 @@ export function run(options, { fast = false } = {}) {
       syncPath(partial);
       renameSync(partial, path.join(base, name));
       syncPath(base);
+      rmSync(failure, { force: true });
     } catch (error) {
       rmSync(partial, { recursive: true, force: true });
+      publishFile(failure, Buffer.from(`${new Date().toISOString()} ${error.message.split("\n")[0]}`));
       throw error;
     }
     const bytes = directoryBytes(path.join(base, name));
@@ -201,6 +210,86 @@ export function run(options, { fast = false } = {}) {
     if (pruned.shortened) log(`warning: the size limit keeps less than ${options.retentionDays} days`);
     return name;
   } finally { unlock(); }
+}
+
+const enabledMarker = (root) => path.join(root, ".enabled");
+const position = (segment) => Number.parseInt(segment.slice(8, 16), 16) * 256 + Number.parseInt(segment.slice(16, 24), 16);
+const hoursSince = (time, now) => Math.floor((now - time) / HOUR);
+
+/**
+ * What would stop or limit a restore, as sentences. It reads only files, so it
+ * works while the server restarts, and it never repairs anything.
+ */
+export function findProblems({ root, dataDir, minFreeBytes }, now = Date.now()) {
+  const enabledAt = statSync(enabledMarker(root), { throwIfNoEntry: false })?.mtimeMs;
+  if (enabledAt === undefined) return [];
+  const problems = [];
+  const copies = readCopies(root);
+  const newest = copies.at(-1);
+  if (!newest) {
+    if (hoursSince(enabledAt, now) >= 36) problems.push("there is no full copy");
+  } else if (hoursSince(copyTime(newest.name), now) >= 36) {
+    problems.push(`the newest full copy is ${hoursSince(copyTime(newest.name), now)} hours old`);
+  }
+  const failure = path.join(root, ".last-failure");
+  if (existsSync(failure)) problems.push(`the last full copy failed: ${readFileSync(failure, "utf8")}`);
+
+  // PostgreSQL leaves <segment>.ready until archive_command succeeds.
+  const queue = path.join(dataDir, "pg_wal", "archive_status");
+  const waiting = readdirSync(queue).filter((name) => name.endsWith(".ready"))
+    .flatMap((name) => statSync(path.join(queue, name), { throwIfNoEntry: false })?.mtimeMs ?? []);
+  const oldest = Math.min(...waiting);
+  if (now - oldest > HOUR / 4) {
+    problems.push(`WAL archiving is stuck: ${waiting.length} files wait, the oldest for ${Math.floor((now - oldest) / 60_000)} minutes`);
+  }
+
+  const archived = [...new Set(readdirSync(path.join(root, "wal")).filter((name) => /^[0-9A-F]{24}\.gz$/.test(name)).map(position))].sort((a, b) => a - b);
+  // Without writes there is no new WAL, so only a copy proves that some must exist.
+  if (newest && now - copyTime(newest.name) > HOUR && now - enabledAt > 24 * HOUR && !archived.includes(position(newest.firstSegment))) {
+    problems.push("the WAL that the newest copy needs is not archived");
+  }
+  const gaps = archived.filter((value, index) => index > 0 && value !== archived[index - 1] + 1).length;
+  if (gaps) problems.push(`the WAL archive has ${gaps} gap(s): a restore cannot pass the first one from an older copy`);
+
+  const { bavail, bsize } = statfsSync(root);
+  if (bavail * bsize < minFreeBytes) problems.push(`only ${(bavail * bsize / GB).toFixed(1)} GB of disk space is free`);
+  return problems;
+}
+
+export function check(options, now) {
+  let problems;
+  try { problems = findProblems(options, now); } catch (error) { problems = [`the check failed: ${error.message}`]; }
+  const { alertFile } = options;
+  const current = existsSync(alertFile) ? readFileSync(alertFile, "utf8") : "";
+  const wanted = problems.length ? `Physical backups: ${problems.join("; ").replace(/\s+/g, " ")}\n` : "";
+  // The name is one the server already looks for. Another tool may own the file.
+  if (current && !current.startsWith("Physical backups: ")) {
+    if (wanted) log(`warning: ${alertFile} belongs to another tool; not reported there: ${wanted.trim()}`);
+  } else if (wanted) {
+    mkdirSync(path.dirname(alertFile), { recursive: true });
+    if (wanted !== current) publishFile(alertFile, Buffer.from(wanted));
+    log(`warning: ${wanted.trim()}`);
+  } else if (current) {
+    rmSync(alertFile);
+    log("earlier problems are resolved");
+  }
+  return problems;
+}
+
+/** Due once a day from the chosen hour, or at once when a day was missed. */
+export function isDue({ root, hour }, now = new Date()) {
+  if (!existsSync(enabledMarker(root))) return false;
+  const newest = readdirSync(path.join(root, "base")).filter((name) => COPY_NAME.test(name)).sort().at(-1);
+  if (!newest) return true;
+  const age = now.getTime() - copyTime(newest);
+  return age > 26 * HOUR || (age > 12 * HOUR && now.getHours() === hour);
+}
+
+function tick(options) {
+  let failed;
+  try { if (isDue(options)) run(options); } catch (error) { failed = error; }
+  check(options);
+  if (failed) throw failed;
 }
 
 function archiveCommand(root) {
@@ -234,6 +323,7 @@ export function enable(options) {
   sql(env, "ALTER SYSTEM SET archive_timeout = '60s'");
   sql(env, "ALTER SYSTEM SET archive_mode = 'on'");
   sql(env, "SELECT pg_reload_conf()");
+  if (!existsSync(enabledMarker(options.root))) publishFile(enabledMarker(options.root), Buffer.from(new Date().toISOString()));
   log(mode === "off" ? "WAL archiving starts when the server next restarts" : "WAL archiving is on");
 }
 
@@ -245,15 +335,23 @@ export function disable(options) {
   sql(env, "ALTER SYSTEM RESET archive_timeout");
   sql(env, "ALTER SYSTEM RESET archive_mode");
   sql(env, "SELECT pg_reload_conf()");
+  rmSync(enabledMarker(options.root), { force: true });
   log("WAL archiving stopped; copies already taken stay restorable up to now");
 }
 
 function main([action, ...args]) {
   if (action === "archive") return archive(path.dirname(SCRIPT), args[0], args[1]);
   if (action === "run") return run(settings(), { fast: args.includes("--fast") });
+  if (action === "tick") return tick(settings());
+  if (action === "check") {
+    const problems = check(settings());
+    if (!problems.length) log("no problems found");
+    process.exitCode = problems.length ? 1 : 0;
+    return problems;
+  }
   if (action === "enable") return enable(settings());
   if (action === "disable") return disable(settings());
-  throw new Error("usage: physical-backup.mjs enable | disable | run [--fast] | archive PATH NAME");
+  throw new Error("usage: physical-backup.mjs enable | disable | run [--fast] | check | tick | archive PATH NAME");
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === SCRIPT) {
