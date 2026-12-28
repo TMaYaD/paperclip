@@ -140,6 +140,9 @@ not changed for 24 hours. Earlier releases wrote straight to the final name: a
 `.sql.gz` file that still has a `.sql` file of the same name beside it was
 interrupted and cannot be restored in full.
 
+A macOS host can also keep daily physical copies with point-in-time recovery. See
+"Physical backups" in [deploy/macos/README.md](../deploy/macos/README.md).
+
 DB backups are not full instance filesystem backups. For full local disaster
 recovery, also back up local storage files and the local encrypted secrets key if
 those providers are enabled.

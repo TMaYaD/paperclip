@@ -65,16 +65,41 @@ def render(config):
     }
 
 
+def render_backup(config):
+    """The daily physical backup, with the same account and environment as gitmon."""
+    job = render(config)
+    hour, minute = config.get("physical_backup_hour", 4), config.get("physical_backup_minute", 23)
+    if type(hour) is not int or type(minute) is not int or not (0 <= hour <= 23 and 0 <= minute <= 59):
+        raise ValueError("physical_backup_hour and physical_backup_minute must be a time of day")
+    env = {key: job["EnvironmentVariables"][key] for key in ("HOME", "PATH", "PAPERCLIP_HOME", "PAPERCLIP_INSTANCE_ID")}
+    logs = Path(job["StandardOutPath"]).parent
+    return {
+        "Label": "ing.paperclip.physical-backup",
+        "UserName": job["UserName"],
+        "GroupName": job["GroupName"],
+        "WorkingDirectory": job["WorkingDirectory"],
+        "ProgramArguments": ["/usr/bin/env", "node",
+                             str(Path(config["checkout"]) / "deploy" / "macos" / "physical-backup.mjs"), "run"],
+        "EnvironmentVariables": env,
+        "StartCalendarInterval": {"Hour": hour, "Minute": minute},
+        # Slower, but it yields to the server and to agents.
+        "ProcessType": "Background",
+        "StandardOutPath": str(logs / "physical-backup.log"),
+        "StandardErrorPath": str(logs / "physical-backup.log"),
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("config", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--job", choices=("gitmon", "physical-backup"), default="gitmon")
     args = parser.parse_args()
     checkout = Path(__file__).resolve().parents[2]
     for path in (args.config, args.output):
         if path.resolve() == checkout or checkout in path.resolve().parents:
             parser.error("keep operator configuration and generated plists outside the checkout")
-    result = render(json.loads(args.config.read_text()))
+    result = {"gitmon": render, "physical-backup": render_backup}[args.job](json.loads(args.config.read_text()))
     # Refuse to overwrite an existing file or follow an output symlink.
     fd = os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "wb") as output:

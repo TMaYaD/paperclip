@@ -115,6 +115,51 @@ If not, the script removes the copy and setup downloads the runtime again. If se
 the script logs a warning and the deploy continues; run the command by hand to
 recover. The script never installs a runtime that you have not set up yourself.
 
+### Physical backups
+
+This is optional and off by default. `physical-backup.mjs` adds a daily full copy of
+the embedded PostgreSQL server and an archive of its write-ahead log (WAL), so the
+database can be restored to any point after the oldest copy. It runs beside the
+automatic dumps and does not replace them. A physical copy restores only to the same
+major PostgreSQL version.
+
+The host needs `psql`, `pg_basebackup` and `pg_verifybackup` on the configured `path`,
+from the same major version as the embedded server and built with zstd.
+
+1. Turn on WAL archiving. It starts when the server next restarts:
+
+   ```sh
+   node deploy/macos/physical-backup.mjs enable
+   ```
+
+2. Render the daily job, then install and bootstrap it as in steps 5 and 6 above.
+   `physical_backup_hour` and `physical_backup_minute` set the local time (default 04:23):
+
+   ```sh
+   python3 deploy/macos/render-launchd.py --job physical-backup /private/config/deployment.json /private/config/ing.paperclip.physical-backup.plist
+   ```
+
+Files go to `data/physical-backups` in the instance directory, readable only by the
+service account: `base/<UTC time>/` for each verified copy and `wal/` for the archive.
+They are on the same disk as the database and are not encrypted, so they do not cover
+the loss of that disk. They contain the whole server and do not include stored files
+or the local secrets key.
+
+PostgreSQL archives at least once a minute while there are writes. It keeps and
+retries each WAL file that it cannot archive, which uses disk space until archiving
+works again: check `SELECT * FROM pg_stat_archiver`. The server runs a private copy of
+the script in the backup directory, so a changing checkout does not affect it. The
+daily job updates that copy.
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `PAPERCLIP_PHYSICAL_BACKUP_DIR` | `data/physical-backups` in the instance | Where the files go. Set it for `enable` and `run`. |
+| `PAPERCLIP_PHYSICAL_BACKUP_RETENTION_DAYS` | `7` | How far back a restore can reach. |
+| `PAPERCLIP_PHYSICAL_BACKUP_MAX_GB` | `60` | Above this, the oldest copies go first. The newest one always stays. |
+| `PAPERCLIP_PHYSICAL_BACKUP_MIN_FREE_GB` | `10` | A copy does not start with less free space. |
+
+`node deploy/macos/physical-backup.mjs disable` stops archiving and deletes nothing.
+
 Pause monitoring with `sudo launchctl bootout system/ing.paperclip.gitmon`.
 Reload the installed plist after configuration changes. Review the instance's
 `gitmon.log` and `gitmon.err.log` for deployment results.
