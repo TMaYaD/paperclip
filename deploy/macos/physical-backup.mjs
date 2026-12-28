@@ -9,15 +9,19 @@
 //   physical-backup.mjs run [--fast]        take, verify and publish a full copy, then prune
 //   physical-backup.mjs check               report problems through /api/health
 //   physical-backup.mjs tick                run when a copy is due, then check (launchd runs this)
+//   physical-backup.mjs restore --to DIR [--time ISO | --restore-point NAME]
+//                                           rebuild a data directory; never touches the live one
+//   physical-backup.mjs test-restore        restore the newest state to a scratch server and check it
 //   physical-backup.mjs archive PATH NAME   store one WAL file (PostgreSQL runs this)
 import { spawnSync } from "node:child_process";
 import {
-  chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statfsSync,
+  appendFileSync, chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statfsSync,
   statSync, writeFileSync, writeSync,
 } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
 import { constants, gunzipSync, gzipSync } from "node:zlib";
 
 const SCRIPT = fileURLToPath(import.meta.url);
@@ -149,8 +153,8 @@ export function prune(root, { retentionDays, maxBytes }, now = Date.now()) {
   return { copies: first, segments: segments.length, bytes: bytesFrom(first), shortened: first > wanted };
 }
 
-function lock(root) {
-  const file = path.join(root, ".run.lock");
+function lock(root, name = ".run.lock") {
+  const file = path.join(root, name);
   for (;;) {
     try {
       writeFileSync(file, String(process.pid), { flag: "wx", mode: 0o600 });
@@ -162,7 +166,7 @@ function lock(root) {
     try { process.kill(owner, 0); } catch (error) {
       if (error.code === "ESRCH") { rmSync(file, { force: true }); continue; }
     }
-    throw new Error(`another copy is running (pid ${owner})`);
+    throw new Error(`another ${name === ".run.lock" ? "copy" : "test restore"} is running (pid ${owner})`);
   }
 }
 
@@ -212,6 +216,124 @@ export function run(options, { fast = false } = {}) {
   } finally { unlock(); }
 }
 
+/**
+ * Rebuild a data directory from the newest copy taken before the target, plus the
+ * archived WAL up to it. Without a target it replays all archived WAL. With one,
+ * PostgreSQL refuses to start when the archive ends before reaching it, so a gap
+ * cannot pass for a complete restore.
+ */
+export function restore({ root, dataDir }, { to, time, restorePoint }) {
+  if (!to || !path.isAbsolute(to)) throw new Error("--to must be an absolute path");
+  if (time && restorePoint) throw new Error("use --time or --restore-point, not both");
+  if (path.resolve(to) === path.resolve(dataDir)) throw new Error("refusing to restore over the live data directory");
+  if (existsSync(to) && readdirSync(to).length) throw new Error(`${to} is not empty`);
+  if (/['%\\\n]/.test(root + to)) throw new Error("unsupported character in path");
+  if (restorePoint && !/^[\w.:-]{1,63}$/.test(restorePoint)) throw new Error("invalid restore point name");
+  const target = time ? Date.parse(time) : Infinity;
+  if (Number.isNaN(target)) throw new Error(`invalid time: ${time}`);
+  // A copy is usable only for moments after it finished.
+  const copy = readCopies(root).filter(({ directory }) => statSync(path.join(directory, "backup_manifest")).mtimeMs <= target).at(-1);
+  if (!copy) throw new Error(time ? `no full copy was complete by ${time}` : "there is no full copy");
+  mkdirSync(path.join(to, "pg_wal"), { recursive: true, mode: 0o700 });
+  chmodSync(to, 0o700);
+  command("sh", ["-c", 'set -e; zstd -dc "$1/base.tar.zst" | tar -xf - -C "$2"; test -f "$2/PG_VERSION"; tar -xf "$1/pg_wal.tar" -C "$2/pg_wal"', "sh", copy.directory, to]);
+  const auto = path.join(to, "postgresql.auto.conf");
+  // The restored server must not write into the archive that it came from.
+  const kept = readFileSync(auto, "utf8").split("\n").filter((line) => !/^\s*(archive_|recovery_|restore_command)/.test(line)).join("\n");
+  // PostgreSQL does not accept the "T...Z" form here.
+  const goal = time ? `recovery_target_time = '${new Date(target).toISOString().replace("T", " ").replace("Z", "+00")}'\n` : restorePoint ? `recovery_target_name = '${restorePoint}'\n` : "";
+  writeFileSync(auto, `${kept.trimEnd()}\narchive_mode = 'off'\nrestore_command = 'gunzip -c "${path.join(root, "wal")}/%f.gz" > "%p"'\n${goal}recovery_target_action = 'promote'\n`);
+  writeFileSync(path.join(to, "recovery.signal"), "");
+  log(`restored copy ${copy.name} to ${to}; it replays WAL when a server first starts on it`);
+  return copy.name;
+}
+
+// Each index that can answer a full count must agree with the table itself, and
+// no page may be marked visible while it holds rows that are not. pg_verifybackup
+// checks neither.
+const TABLES = `SELECT c.oid::regclass FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+  WHERE c.relkind = 'r' AND n.nspname !~ '^(pg_|information_schema)' AND EXISTS (SELECT 1 FROM pg_index i JOIN pg_class x ON x.oid = i.indexrelid
+  JOIN pg_am a ON a.oid = x.relam WHERE i.indrelid = c.oid AND i.indisvalid AND i.indpred IS NULL AND a.amname = 'btree') ORDER BY c.relpages DESC`;
+
+/** Restore to shortly before the newest archived WAL, start it and look for damage. */
+export function testRestore(options, now = Date.now()) {
+  const { root } = options;
+  const result = path.join(root, ".last-restore-test");
+  const scratch = path.join(root, ".restore-test");
+  const socket = mkdtempSync(path.join(tmpdir(), "pbr-"));
+  const started = Date.now();
+  let running = false;
+  const unlock = lock(root, ".restore.lock");
+  try {
+    rmSync(scratch, { recursive: true, force: true });
+    const newest = readCopies(root).at(-1);
+    if (!newest) throw new Error("there is no full copy");
+    const newestWal = Math.max(...readdirSync(path.join(root, "wal")).filter((name) => WAL_NAME.test(name.replace(/\.gz$/, "")))
+      .map((name) => statSync(path.join(root, "wal", name)).mtimeMs));
+    // A commit after the target must exist, or PostgreSQL cannot tell that it was reached.
+    const time = new Date(newestWal - 5 * 60_000);
+    const { bavail, bsize } = statfsSync(root);
+    const needed = Number(command("sh", ["-c", 'zstd -dc "$1" | wc -c', "sh", path.join(newest.directory, "base.tar.zst")]));
+    if (bavail * bsize < needed + options.minFreeBytes) throw new Error(`a test restore needs ${((needed + options.minFreeBytes) / GB).toFixed(1)} GB of free disk space`);
+    const copy = restore(options, { to: scratch, time: time.toISOString() });
+    appendFileSync(path.join(scratch, "postgresql.auto.conf"), `listen_addresses = ''\nunix_socket_directories = '${socket}'\nport = 5432\nshared_preload_libraries = ''\n`);
+    const env = { ...process.env, PGHOST: socket, PGPORT: "5432", PGUSER: "paperclip", PGPASSWORD: "paperclip", PGDATABASE: "postgres" };
+    running = true;
+    command("pg_ctl", ["-D", scratch, "-w", "-t", "3600", "-l", path.join(scratch, "restore.log"), "start"]);
+    const deadline = Date.now() + HOUR;
+    while (sql(env, "SELECT pg_is_in_recovery()") !== "f") {
+      if (Date.now() > deadline) throw new Error("replay did not finish in an hour");
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);
+    }
+    let tables = 0;
+    const damaged = [];
+    for (const database of sql(env, "SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate").split("\n")) {
+      const inside = { ...env, PGDATABASE: database };
+      sql(inside, "CREATE EXTENSION IF NOT EXISTS pg_visibility");
+      for (const table of sql(inside, TABLES).split("\n").filter(Boolean)) {
+        const off = (...names) => names.map((name) => `SET enable_${name} = off;`).join("");
+        const heap = sql(inside, `${off("indexscan", "indexonlyscan", "bitmapscan")} SELECT count(*) FROM ${table}`);
+        const index = sql(inside, `${off("seqscan", "bitmapscan")} SELECT count(*) FROM ${table}`);
+        const stale = sql(inside, `SELECT count(*) FROM pg_check_visible('${table.replaceAll("'", "''")}')`);
+        tables += 1;
+        if (heap !== index || stale !== "0") damaged.push(`${database}.${table} (table ${heap}, index ${index}, stale ${stale})`);
+      }
+    }
+    if (damaged.length) throw new Error(`${damaged.length} damaged tables: ${damaged.slice(0, 5).join(", ")}`);
+    publishFile(result, Buffer.from(JSON.stringify({ ok: true, at: new Date(now).toISOString(), copy, restoredTo: time.toISOString(), tables })));
+    log(`test restore passed: copy ${copy} to ${time.toISOString()}, ${tables} tables in ${Math.round((Date.now() - started) / 1000)}s`);
+  } catch (caught) {
+    // The server can accept connections and still stop during replay. Its log says why.
+    const serverLog = path.join(scratch, "restore.log");
+    const fatal = existsSync(serverLog) && readFileSync(serverLog, "utf8").split("\n").filter((line) => /FATAL|PANIC/.test(line) && !/starting up|not yet accepting/.test(line)).at(-1);
+    const error = fatal ? new Error(fatal.replace(/^.*?(FATAL|PANIC): */, "PostgreSQL: ")) : caught;
+    const last = readRestoreTest(root);
+    publishFile(result, Buffer.from(JSON.stringify({ ok: false, at: new Date(now).toISOString(), error: error.message.split("\n")[0], lastPassed: last?.ok ? last.at : last?.lastPassed })));
+    throw error;
+  } finally {
+    if (running) spawnSync("pg_ctl", ["-D", scratch, "-m", "immediate", "-w", "stop"], { stdio: "ignore" });
+    rmSync(scratch, { recursive: true, force: true });
+    rmSync(socket, { recursive: true, force: true });
+    unlock();
+  }
+}
+
+function readRestoreTest(root) {
+  const file = path.join(root, ".last-restore-test");
+  return existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : null;
+}
+
+/** Weekly after a pass, daily after a failure, and only once WAL follows a copy. */
+export function isRestoreTestDue({ root, hour }, now = new Date()) {
+  if (!existsSync(enabledMarker(root))) return false;
+  const newest = readCopies(root).at(-1);
+  if (!newest || now - copyTime(newest.name) < HOUR) return false;
+  const last = readRestoreTest(root);
+  if (!last) return true;
+  const age = now - Date.parse(last.at);
+  return last.ok ? age > 8 * 24 * HOUR || (age > 6.5 * 24 * HOUR && now.getHours() === (hour + 1) % 24) : age > 24 * HOUR;
+}
+
 const enabledMarker = (root) => path.join(root, ".enabled");
 const position = (segment) => Number.parseInt(segment.slice(8, 16), 16) * 256 + Number.parseInt(segment.slice(16, 24), 16);
 const hoursSince = (time, now) => Math.floor((now - time) / HOUR);
@@ -233,6 +355,11 @@ export function findProblems({ root, dataDir, minFreeBytes }, now = Date.now()) 
   }
   const failure = path.join(root, ".last-failure");
   if (existsSync(failure)) problems.push(`the last full copy failed: ${readFileSync(failure, "utf8")}`);
+
+  const test = readRestoreTest(root);
+  if (test && !test.ok) problems.push(`the last test restore failed: ${test.error}`);
+  const passed = Date.parse((test?.ok ? test.at : test?.lastPassed) ?? "") || enabledAt;
+  if (hoursSince(passed, now) >= 10 * 24) problems.push(`no test restore has passed for ${Math.floor(hoursSince(passed, now) / 24)} days`);
 
   // PostgreSQL leaves <segment>.ready until archive_command succeeds.
   const queue = path.join(dataDir, "pg_wal", "archive_status");
@@ -287,7 +414,10 @@ export function isDue({ root, hour }, now = new Date()) {
 
 function tick(options) {
   let failed;
-  try { if (isDue(options)) run(options); } catch (error) { failed = error; }
+  try {
+    if (isDue(options)) run(options);
+    if (isRestoreTestDue(options)) testRestore(options);
+  } catch (error) { failed = error; }
   check(options);
   if (failed) throw failed;
 }
@@ -342,6 +472,11 @@ export function disable(options) {
 function main([action, ...args]) {
   if (action === "archive") return archive(path.dirname(SCRIPT), args[0], args[1]);
   if (action === "run") return run(settings(), { fast: args.includes("--fast") });
+  if (action === "test-restore") return testRestore(settings());
+  if (action === "restore") {
+    const { values } = parseArgs({ args, options: { to: { type: "string" }, time: { type: "string" }, "restore-point": { type: "string" } } });
+    return restore(settings(), { to: values.to, time: values.time, restorePoint: values["restore-point"] });
+  }
   if (action === "tick") return tick(settings());
   if (action === "check") {
     const problems = check(settings());
@@ -351,7 +486,7 @@ function main([action, ...args]) {
   }
   if (action === "enable") return enable(settings());
   if (action === "disable") return disable(settings());
-  throw new Error("usage: physical-backup.mjs enable | disable | run [--fast] | check | tick | archive PATH NAME");
+  throw new Error("usage: physical-backup.mjs enable | disable | run [--fast] | check | tick | restore --to DIR [--time ISO | --restore-point NAME] | test-restore | archive PATH NAME");
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === SCRIPT) {
