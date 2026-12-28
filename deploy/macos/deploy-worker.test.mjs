@@ -217,7 +217,7 @@ test("the restart waits in a drain that expires, and happens once the runs end",
     await run.until(() => run.output().includes(`deployed ${sha}`), "the end of the deploy");
     assert.match(run.output(), /drained: no agent runs/);
     // The restart ends the drain, so the script does not lift it.
-    assert.deepEqual(run.drains(), ["drain 7800"]);
+    assert.deepEqual(run.drains(), ["drain 2400"]);
   } finally {
     run.cleanup();
   }
@@ -267,7 +267,7 @@ test("without a drain, or once someone stops it, the deploy waits for a quiet wi
       rmSync(path.join(run.root, "busy"));
       await run.until(() => run.output().includes(`deployed ${sha}`), "the end of the deploy");
       assert.match(run.output(), /quiet window: no agent processes/);
-      assert.deepEqual(run.drains(), name === "stopped" ? ["drain 7800"] : []);
+      assert.deepEqual(run.drains(), name === "stopped" ? ["drain 2400"] : []);
     } finally {
       run.cleanup();
     }

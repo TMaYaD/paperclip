@@ -18,7 +18,7 @@ BUILD_WHEN="${PAPERCLIP_DEPLOY_BUILD_WHEN:-now}"
 QUIET_MINUTES="${PAPERCLIP_DEPLOY_QUIET_MINUTES:-2}"      # no run-log writes for this long
 QUIET_MAX_WAIT="${PAPERCLIP_DEPLOY_QUIET_MAX_WAIT:-7200}"  # seconds; 0 = wait forever
 QUIET_POLL="${PAPERCLIP_DEPLOY_QUIET_POLL:-30}"            # whole seconds between checks for a quiet window
-DRAIN_MAX_WAIT="${PAPERCLIP_DEPLOY_DRAIN_MAX_WAIT:-7200}"  # seconds for agent runs to finish before the restart; 0 = wait for a quiet window instead
+DRAIN_MAX_WAIT="${PAPERCLIP_DEPLOY_DRAIN_MAX_WAIT:-1800}"  # seconds for agent runs to finish before the restart; 0 = wait for a quiet window instead
 HEALTH_TIMEOUT="${PAPERCLIP_DEPLOY_HEALTH_TIMEOUT:-240}"   # seconds after a restart
 INSTALL_ATTEMPTS="${PAPERCLIP_DEPLOY_INSTALL_ATTEMPTS:-3}"
 BACKUP_MAX_AGE="${PAPERCLIP_DEPLOY_BACKUP_MAX_AGE_MINUTES:-90}"  # reuse a finished dump this recent; 0 = always dump
