@@ -14,7 +14,12 @@ export async function agentExecutionsHaveStopped(db: Db, agentIds: string[]) {
 
 export async function agentExecutionStopBlocker(db: Db, agentIds: string[]): Promise<string | null> {
   if (!agentIds.length) return null;
-  const runs = await db.select().from(heartbeatRuns).where(inArray(heartbeatRuns.agentId, agentIds));
+  // Leave out the JSON columns: they can hold megabytes for each run, and an agent can have thousands of runs.
+  const runs = await db.select({
+    id: heartbeatRuns.id, status: heartbeatRuns.status, startedAt: heartbeatRuns.startedAt,
+    controllerLeaseExpiresAt: heartbeatRuns.controllerLeaseExpiresAt, processPid: heartbeatRuns.processPid,
+    processGroupId: heartbeatRuns.processGroupId, processStartedAt: heartbeatRuns.processStartedAt,
+  }).from(heartbeatRuns).where(inArray(heartbeatRuns.agentId, agentIds));
   const runIds = db.select({ id: heartbeatRuns.id }).from(heartbeatRuns).where(inArray(heartbeatRuns.agentId, agentIds));
   const leases = await db.select().from(environmentLeases).where(or(
     inArray(environmentLeases.heartbeatRunId, runIds),
@@ -57,14 +62,17 @@ export async function agentExecutionStopBlocker(db: Db, agentIds: string[]): Pro
       }
     }
     if (processAlive || groupAlive) return "run_process_alive";
-    if (run.status !== "cancelled" || !run.startedAt) continue;
-    if (run.runtimeMode === "native" && !run.processPid && !run.processGroupId &&
-        !await hasNativeLocalProcessStop(db, run.companyId, run.id) &&
-        !await isCancelledNativeStartup(db, run, coordinators.find(row => row.runId === run.id))) return "native_stop_unproven";
-    if (run.runtimeMode === "legacy" && !run.processPid && !run.processGroupId &&
-        (run.resultJson?.executionCancellation as Record<string, unknown> | undefined)?.state !== "acknowledged" &&
-        !(run.executionStage === "settled" && !await runUsedConversationAdapter(db, run)) &&
-        !await isCancelledNativeStartup(db, run, coordinators.find(row => row.runId === run.id))) return "legacy_stop_unproven";
+    if (run.status !== "cancelled" || !run.startedAt || run.processPid || run.processGroupId) continue;
+    // Only a cancelled run without process evidence needs its full record. Hold one at a time.
+    const [cancelled] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, run.id));
+    if (!cancelled) continue;
+    if (cancelled.runtimeMode === "native" &&
+        !await hasNativeLocalProcessStop(db, cancelled.companyId, run.id) &&
+        !await isCancelledNativeStartup(db, cancelled, coordinators.find(row => row.runId === run.id))) return "native_stop_unproven";
+    if (cancelled.runtimeMode === "legacy" &&
+        (cancelled.resultJson?.executionCancellation as Record<string, unknown> | undefined)?.state !== "acknowledged" &&
+        !(cancelled.executionStage === "settled" && !await runUsedConversationAdapter(db, cancelled)) &&
+        !await isCancelledNativeStartup(db, cancelled, coordinators.find(row => row.runId === run.id))) return "legacy_stop_unproven";
   }
   // Release an expired owner only after its cancelled execution has stop proof.
   for (const coordinator of abandoned) {
