@@ -8,7 +8,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
-import { archive, check, isDue, isRestoreTestDue, prune, restore, segmentAt } from "./physical-backup.mjs";
+import { archive, check, isDue, isRestoreTestDue, prune, restore, segmentAt, testRestore } from "./physical-backup.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const segment = (number) => `0000000100000000${number.toString(16).toUpperCase().padStart(8, "0")}`;
@@ -210,6 +210,19 @@ test("a restore test is due weekly after a pass and daily after a failure", () =
   writeFileSync(path.join(root, ".enabled"), "");
   assert.equal(due(), false, "no copy");
   addCopy(root, "20260118T040000Z", 10, 200);
+  const at = (file, minutesAgo) => { const time = new Date(now - minutesAgo * 60_000); utimesSync(path.join(root, file), time, time); };
+  at("base/20260118T040000Z/backup_manifest", 60);
+  // The test restores to five minutes before the newest WAL, which must be after the copy.
+  const early = () => {
+    assert.equal(due(), false, "no WAL follows the copy yet");
+    assert.throws(() => testRestore({ root }), /too early/);
+    assert.equal(existsSync(path.join(root, ".last-restore-test")), false, "not a failed test");
+  };
+  early();
+  addWal(root, segment(10));
+  at(`wal/${segment(10)}.gz`, 57);
+  early();
+  at(`wal/${segment(10)}.gz`, 50);
   assert.equal(due(), true, "never tested");
   last(3, true);
   assert.equal(due(), false);
