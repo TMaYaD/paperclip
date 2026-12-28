@@ -255,9 +255,27 @@ const TABLES = `SELECT c.oid::regclass FROM pg_class c JOIN pg_namespace n ON n.
   WHERE c.relkind = 'r' AND n.nspname !~ '^(pg_|information_schema)' AND EXISTS (SELECT 1 FROM pg_index i JOIN pg_class x ON x.oid = i.indexrelid
   JOIN pg_am a ON a.oid = x.relam WHERE i.indrelid = c.oid AND i.indisvalid AND i.indpred IS NULL AND a.amname = 'btree') ORDER BY c.relpages DESC`;
 
+/**
+ * The moment that a test restores to, or null until the archive reaches far
+ * enough past the newest copy. A commit after the target must exist, or
+ * PostgreSQL cannot tell that it was reached.
+ */
+function restoreTestTarget(root) {
+  const newest = readCopies(root).at(-1);
+  if (!newest) return null;
+  const wal = readdirSync(path.join(root, "wal")).filter((name) => WAL_NAME.test(name.replace(/\.gz$/, "")));
+  const target = Math.max(...wal.map((name) => statSync(path.join(root, "wal", name)).mtimeMs)) - 5 * 60_000;
+  return target >= statSync(path.join(newest.directory, "backup_manifest")).mtimeMs ? new Date(target) : null;
+}
+
 /** Restore to shortly before the newest archived WAL, start it and look for damage. */
 export function testRestore(options, now = Date.now()) {
   const { root } = options;
+  const newest = readCopies(root).at(-1);
+  if (!newest) throw new Error("there is no full copy");
+  const time = restoreTestTarget(root);
+  // Nothing is wrong with the backups, so do not record a failed test.
+  if (!time) throw new Error("too early for a test restore: the archive must reach five minutes past the newest copy");
   const result = path.join(root, ".last-restore-test");
   const scratch = path.join(root, ".restore-test");
   const socket = mkdtempSync(path.join(tmpdir(), "pbr-"));
@@ -266,12 +284,6 @@ export function testRestore(options, now = Date.now()) {
   const unlock = lock(root, ".restore.lock");
   try {
     rmSync(scratch, { recursive: true, force: true });
-    const newest = readCopies(root).at(-1);
-    if (!newest) throw new Error("there is no full copy");
-    const newestWal = Math.max(...readdirSync(path.join(root, "wal")).filter((name) => WAL_NAME.test(name.replace(/\.gz$/, "")))
-      .map((name) => statSync(path.join(root, "wal", name)).mtimeMs));
-    // A commit after the target must exist, or PostgreSQL cannot tell that it was reached.
-    const time = new Date(newestWal - 5 * 60_000);
     const { bavail, bsize } = statfsSync(root);
     const needed = Number(command("sh", ["-c", 'zstd -dc "$1" | wc -c', "sh", path.join(newest.directory, "base.tar.zst")]));
     if (bavail * bsize < needed + options.minFreeBytes) throw new Error(`a test restore needs ${((needed + options.minFreeBytes) / GB).toFixed(1)} GB of free disk space`);
@@ -327,7 +339,7 @@ function readRestoreTest(root) {
 export function isRestoreTestDue({ root, hour }, now = new Date()) {
   if (!existsSync(enabledMarker(root))) return false;
   const newest = readCopies(root).at(-1);
-  if (!newest || now - copyTime(newest.name) < HOUR) return false;
+  if (!newest || now - copyTime(newest.name) < HOUR || !restoreTestTarget(root)) return false;
   const last = readRestoreTest(root);
   if (!last) return true;
   const age = now - Date.parse(last.at);
