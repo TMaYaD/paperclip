@@ -124,7 +124,9 @@ automatic dumps and does not replace them. A physical copy restores only to the 
 major PostgreSQL version.
 
 The host needs `psql`, `pg_basebackup` and `pg_verifybackup` on the configured `path`,
-from the same major version as the embedded server and built with zstd.
+from the same major version as the embedded server and built with zstd. Restores also
+need `zstd`, `pg_ctl` and `postgres` there, and the weekly test needs the
+`pg_visibility` extension.
 
 1. Turn on WAL archiving. It starts when the server next restarts:
 
@@ -161,12 +163,49 @@ daily job updates that copy.
 
 The job reports problems in `/api/health` as `database_backup_last_failure`, and
 removes the report when they are resolved. It reports a full copy that failed or is
-older than 36 hours, WAL that waits more than 15 minutes, a gap in the WAL archive,
-and low disk space. Run `node deploy/macos/physical-backup.mjs check` to see them. The
+older than 36 hours, WAL that waits more than 15 minutes, a gap in the WAL archive, a
+test restore that failed or has not passed for 10 days, and low disk space. Run `node deploy/macos/physical-backup.mjs check` to see them. The
 report uses `data/health/db-backup-to-s3.failure`, a file name that the server already
 looks for. If another tool uses that file, the job only logs the problem. If
 `PAPERCLIP_DB_BACKUP_ALERT_FILE` or the dump directory is changed for the server,
 check that the server still reads this file.
+
+Once a week the job restores the newest state to a scratch server that accepts no
+network connections. In each table it compares the row count of the table with that of
+an index and looks for stale visibility maps, then removes the scratch copy. This needs
+free space for the whole database. Run it at any time with
+`node deploy/macos/physical-backup.mjs test-restore`.
+
+#### Restore the database
+
+`restore` builds a new data directory and never changes the live one. Name the time to
+go back to, or leave out `--time` for the newest archived state:
+
+```sh
+node deploy/macos/physical-backup.mjs restore --to /path/on/this/disk/db-restored --time 2026-01-31T14:05:00Z
+```
+
+1. Stop agents from starting work. To recover to a time close to now, wait until
+   PostgreSQL has archived it: this takes up to a minute.
+2. Run `restore`. It fails if no full copy was complete by that time.
+3. Replay and check the result before you use it. This starts the database without a
+   network port. It must reach `accepting connections` and report `f`:
+
+   ```sh
+   pg_ctl -D /path/on/this/disk/db-restored -o "-c listen_addresses='' -k /tmp" -l /tmp/restore.log -w -t 3600 start
+   PGPASSWORD=paperclip psql -h /tmp -U paperclip -d paperclip -c 'SELECT pg_is_in_recovery(), (SELECT max(updated_at) FROM issues)'
+   pg_ctl -D /path/on/this/disk/db-restored -w stop
+   ```
+
+   `recovery ended before configured recovery target was reached` means that the archive
+   does not hold that time. Choose an earlier one.
+4. Stop the Paperclip service and gitmon with `sudo launchctl bootout`. Rename the live
+   `db` directory to keep it, and move the restored directory into its place.
+5. Bootstrap the Paperclip service, check `/api/health`, then bootstrap gitmon.
+6. Run `physical-backup.mjs enable`, restart the service, and take a new full copy with
+   `run --fast`. The restored database starts a new timeline and does not archive WAL until then.
+7. Keep the old `db` directory until you are sure. Stored files and the secrets key are
+   not part of this backup, so they stay as they are now.
 
 `node deploy/macos/physical-backup.mjs disable` stops archiving and deletes nothing.
 

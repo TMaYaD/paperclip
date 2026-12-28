@@ -8,7 +8,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
-import { archive, check, isDue, prune, segmentAt } from "./physical-backup.mjs";
+import { archive, check, isDue, isRestoreTestDue, prune, restore, segmentAt } from "./physical-backup.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const segment = (number) => `0000000100000000${number.toString(16).toUpperCase().padStart(8, "0")}`;
@@ -147,10 +147,81 @@ test("reports what would break a restore, then clears its own report", () => wit
   assert.match(report(), /last full copy failed: disk full/);
   rmSync(path.join(root, ".last-failure"));
   assert.equal(report(), "");
+  const tested = (value) => writeFileSync(path.join(root, ".last-restore-test"), JSON.stringify(value));
+  tested({ ok: false, at: "2026-01-20T10:00:00Z", error: "one damaged table", lastPassed: "2026-01-15T10:00:00Z" });
+  assert.match(report(), /last test restore failed: one damaged table\n$/);
+  tested({ ok: true, at: "2026-01-09T10:00:00Z" });
+  assert.match(report(), /no test restore has passed for 11 days/);
+  tested({ ok: true, at: "2026-01-19T10:00:00Z" });
+  assert.equal(report(), "");
 
   writeFileSync(options.alertFile, "another tool failed");
   rmSync(queue, { recursive: true });
   assert.equal(report(), "another tool failed");
+}));
+
+test("rebuilds a data directory from the copy before the target and never touches the live one", () => withRoot((root) => {
+  const dataDir = path.join(root, "live");
+  const bin = path.join(root, "bin");
+  const contents = path.join(root, "contents");
+  for (const directory of [dataDir, bin, contents]) mkdirSync(directory);
+  writeFileSync(path.join(dataDir, "PG_VERSION"), "18");
+  writeFileSync(path.join(bin, "zstd"), '#!/bin/sh\ncat "$2"\n', { mode: 0o755 });
+  writeFileSync(path.join(contents, "postgresql.auto.conf"), "archive_mode = 'on'\narchive_command = 'x'\nwork_mem = '8MB'\n");
+  const copy = (name, number) => {
+    addCopy(root, name, number, 200);
+    const directory = path.join(root, "base", name);
+    writeFileSync(path.join(contents, "PG_VERSION"), name);
+    for (const [archiveName, file] of [["base.tar.zst", "."], ["pg_wal.tar", "PG_VERSION"]]) {
+      assert.equal(spawnSync("tar", ["-cf", path.join(directory, archiveName), "-C", contents, file]).status, 0);
+    }
+    const finished = new Date(Date.parse(`${name.slice(0, 4)}-${name.slice(4, 6)}-${name.slice(6, 8)}T04:10:00Z`));
+    utimesSync(path.join(directory, "backup_manifest"), finished, finished);
+  };
+  copy("20260118T040000Z", 10);
+  copy("20260119T040000Z", 20);
+  const options = { root, dataDir };
+  const before = process.env.PATH;
+  process.env.PATH = `${bin}:${before}`;
+  try {
+    const to = path.join(root, "restored");
+    // Taken while the second copy was still being made, so only the first one can reach it.
+    assert.equal(restore(options, { to, time: "2026-01-19T04:05:00Z" }), "20260118T040000Z");
+    assert.equal(readFileSync(path.join(to, "PG_VERSION"), "utf8"), "20260118T040000Z");
+    const auto = readFileSync(path.join(to, "postgresql.auto.conf"), "utf8");
+    assert.match(auto, /recovery_target_time = '2026-01-19 04:05:00\.000\+00'/);
+    assert.match(auto, /archive_mode = 'off'/);
+    assert.match(auto, /work_mem/);
+    assert.doesNotMatch(auto, /archive_command|archive_mode = 'on'/);
+    assert.equal(existsSync(path.join(to, "recovery.signal")), true);
+    assert.equal(statSync(to).mode & 0o777, 0o700);
+    assert.equal(restore(options, { to: path.join(root, "latest") }), "20260119T040000Z");
+    assert.throws(() => restore(options, { to }), /not empty/);
+    assert.throws(() => restore(options, { to: dataDir }), /live data directory/);
+    assert.throws(() => restore(options, { to: path.join(root, "early"), time: "2026-01-01T00:00:00Z" }), /no full copy was complete/);
+    assert.equal(existsSync(path.join(root, "early")), false);
+  } finally { process.env.PATH = before; }
+}));
+
+test("a restore test is due weekly after a pass and daily after a failure", () => withRoot((root) => {
+  const now = new Date(2026, 0, 20, 5, 30);
+  const due = (at = now) => isRestoreTestDue({ root, hour: 4 }, at);
+  const last = (days, ok) => writeFileSync(path.join(root, ".last-restore-test"), JSON.stringify({ ok, at: new Date(now - days * 86_400_000).toISOString() }));
+  writeFileSync(path.join(root, ".enabled"), "");
+  assert.equal(due(), false, "no copy");
+  addCopy(root, "20260118T040000Z", 10, 200);
+  assert.equal(due(), true, "never tested");
+  last(3, true);
+  assert.equal(due(), false);
+  last(7, true);
+  assert.equal(due(), true);
+  assert.equal(due(new Date(2026, 0, 20, 9)), false, "outside the hour");
+  last(9, true);
+  assert.equal(due(new Date(2026, 0, 20, 9)), true, "missed the hour");
+  last(0.5, false);
+  assert.equal(due(), false);
+  last(2, false);
+  assert.equal(due(), true);
 }));
 
 test("a copy is due once a day in the chosen hour, or at once after a missed day", () => withRoot((root) => {
