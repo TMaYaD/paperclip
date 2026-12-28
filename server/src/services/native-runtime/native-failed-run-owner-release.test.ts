@@ -19,6 +19,7 @@ import {
 import { startEmbeddedPostgresTestDatabase } from "../../__tests__/helpers/embedded-postgres.js";
 import { issueRecoveryActionService } from "../issue-recovery-actions.js";
 import { agentExecutionsHaveStopped } from "../agent-execution-stop.js";
+import { heartbeatService } from "../heartbeat.js";
 import { readProcessStartedAt } from "../hot-restart.js";
 import { currentProcessSpaceHash } from "../controller-process-identity.js";
 import { DELIVERY_QUEUES } from "../delivery-work-notifications.js";
@@ -582,6 +583,35 @@ describe("failed native run owner release", () => {
     expect(await nextAbandonedNativeOwnerReleaseAt(db)).toBeNull();
     for (const runId of [cancelledRunId, stoppingRunId]) {
       expect(await coordinator(runId)).toMatchObject({ phase: "observed", leaseOwner: expect.any(String) });
+    }
+  });
+
+  it("stops an agent without loading its whole run history", async () => {
+    // One run record can hold megabytes, and an agent can have thousands of them.
+    const insertRuns = (count: number, status: string) => db.insert(heartbeatRuns).values(Array.from({ length: count }, () => ({
+      companyId, agentId, status, startedAt: new Date(), finishedAt: new Date(), contextSnapshot: { large: "x".repeat(10_000) },
+    })));
+    await insertRuns(20, "failed");
+    const select = db.select.bind(db) as (...args: unknown[]) => { from: (table: unknown) => unknown };
+    let fullRunQueries = 0;
+    const spy = vi.spyOn(db, "select").mockImplementation(((...args: unknown[]) => {
+      const builder = select(...args);
+      const from = builder.from.bind(builder);
+      builder.from = (table) => {
+        if (args.length === 0 && table === heartbeatRuns) fullRunQueries += 1;
+        return from(table);
+      };
+      return builder;
+    }) as never);
+    try {
+      await expect(heartbeatService(db).stopInvocationsForAgents([agentId], "Agent paused")).resolves.toBe(true);
+      expect(fullRunQueries).toBe(0);
+      // A cancelled run without process evidence still needs its own full record.
+      await insertRuns(1, "cancelled");
+      await expect(agentExecutionsHaveStopped(db, [agentId])).resolves.toBe(false);
+      expect(fullRunQueries).toBe(1);
+    } finally {
+      spy.mockRestore();
     }
   });
 });
