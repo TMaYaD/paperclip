@@ -85,6 +85,34 @@ describe("access parity commands", () => {
     ]);
   });
 
+  it("starts, reads and stops a drain", async () => {
+    const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(jsonResponse()));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await run(["instance", "drain", "start"]);
+    await run(["instance", "drain", "start", "--ttl", "7800"]);
+    await run(["instance", "drain", "status"]);
+    await run(["instance", "drain", "stop"]);
+
+    const url = "http://localhost:3100/api/instance/task-drain";
+    expect(fetchMock.mock.calls.map((call) => [call[1]?.method ?? "GET", call[0], call[1]?.body])).toEqual([
+      ["POST", url, "{}"],
+      ["POST", url, "{\"ttlMs\":7800000}"],
+      ["GET", url, undefined],
+      ["DELETE", url, undefined],
+    ]);
+  });
+
+  it.each(["0", "-5", "soon", "86401"])("rejects a drain ttl of %s without calling the server", async (ttl) => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(process, "exit").mockImplementation(() => { throw new Error("exit"); });
+
+    await expect(run(["instance", "drain", "start", `--ttl=${ttl}`])).rejects.toThrow("exit");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("wraps instance, sidebar, llm, and openapi endpoints", async () => {
     const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(jsonResponse()));
     vi.stubGlobal("fetch", fetchMock);

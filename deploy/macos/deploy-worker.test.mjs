@@ -39,6 +39,19 @@ function deployment() {
   // An install blocks until the test creates "<sha>.go"; "<sha>.fail" makes it fail.
   command("paperclipai", `
 [ "$1" != update ] || echo rollback >> "$TEST_ROOT/log"
+# A drain fails while "no-drain" exists. Runs are active while "busy" exists.
+if [ "$1 $2" = "instance drain" ]; then
+  [ ! -e "$TEST_ROOT/no-drain" ] || exit 1
+  case "$3" in
+    start) echo "$5" > "$TEST_ROOT/draining"; echo "drain $5" >> "$TEST_ROOT/drains" ;;
+    stop) rm -f "$TEST_ROOT/draining"; echo lifted >> "$TEST_ROOT/drains" ;;
+    status)
+      draining=false; [ ! -e "$TEST_ROOT/draining" ] || draining=true
+      quiescent=true; runs=0; [ ! -e "$TEST_ROOT/busy" ] || { quiescent=false; runs=2; }
+      printf '{"draining":%s,"quiescent":%s,"activeRuns":%s}' "$draining" "$quiescent" "$runs" ;;
+  esac
+  exit 0
+fi
 [ "$1" = install ] || exit 0
 echo "install $3" >> "$TEST_ROOT/log"
 while [ ! -e "$TEST_ROOT/$3.go" ]; do sleep 0.1; done
@@ -56,16 +69,17 @@ echo "installed $3" >> "$TEST_ROOT/log"`);
   const lines = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : []);
   return {
     root, cli, commit, lines,
+    drains: () => (existsSync(path.join(root, "drains")) ? readFileSync(path.join(root, "drains"), "utf8").trim().split("\n") : []),
     touch: (name, text = "") => writeFileSync(path.join(root, name), text),
     output: () => (existsSync(path.join(root, "output")) ? readFileSync(path.join(root, "output"), "utf8") : ""),
-    start() {
+    start(env = {}) {
       const child = spawn("bash", ["-c", 'exec bash "$0" >> "$TEST_ROOT/output" 2>&1', path.join(repo, "deploy/macos/deploy.sh")], {
         detached: true, stdio: "ignore",
         env: {
           HOME: home, TEST_ROOT: root, PATH: `${bin}:${path.dirname(process.execPath)}:/usr/bin:/bin:/usr/sbin:/sbin`,
           PAPERCLIPAI_BIN: path.join(bin, "paperclipai"), PAPERCLIP_DEPLOY_REPO: "o/r", PAPERCLIP_DEPLOY_API_BASE: "http://127.0.0.1:1",
           PAPERCLIP_DEPLOY_BUILD_RUNNER: "off", PAPERCLIP_DEPLOY_INSTALL_RETRY_DELAY: "0", PAPERCLIP_DEPLOY_WAIT_INTERVAL: "0.2",
-          PAPERCLIP_DEPLOY_QUIET_POLL: "1", PAPERCLIP_DEPLOY_HEALTH_TIMEOUT: "2",
+          PAPERCLIP_DEPLOY_QUIET_POLL: "1", PAPERCLIP_DEPLOY_HEALTH_TIMEOUT: "2", ...env,
         },
       });
       started.push(child);
@@ -151,7 +165,7 @@ test("a deploy ends when a crash already restarted the service on the new revisi
     const sha = run.commit("one");
     run.touch(`${sha}.go`);
     run.start();
-    await run.until(() => run.output().includes("waiting for a quiet window"), "the wait");
+    await run.until(() => run.output().includes("draining:"), "the wait");
     // A short outage, then the service is back on the revision it ran before.
     run.touch("down");
     await delay(700);
@@ -174,12 +188,89 @@ test("a service that does not come back is restarted, then rolled back, while ag
     const sha = run.commit("one");
     run.touch(`${sha}.go`);
     run.start();
-    await run.until(() => run.output().includes("waiting for a quiet window"), "the wait");
+    await run.until(() => run.output().includes("draining:"), "the wait");
     run.touch("down");
     await run.until(() => run.lines().includes("rollback"), "the rollback");
     assert.deepEqual(run.lines().slice(0, 4), [`install ${sha}`, `installed ${sha}`, "restarted", "rollback"]);
   } finally {
     run.cleanup();
+  }
+});
+
+// Installs one revision while agents are busy, up to the wait before the restart.
+async function busyDeploy(run, env) {
+  run.touch("busy");
+  const sha = run.commit("one");
+  run.touch(`${sha}.go`);
+  run.start(env);
+  return sha;
+}
+
+test("the restart waits in a drain that expires, and happens once the runs end", async () => {
+  const run = deployment();
+  try {
+    const sha = await busyDeploy(run);
+    await run.until(() => run.output().includes("draining:"), "the drain");
+    await delay(700);
+    assert.deepEqual(run.lines(), [`install ${sha}`, `installed ${sha}`]);
+    rmSync(path.join(run.root, "busy"));
+    await run.until(() => run.output().includes(`deployed ${sha}`), "the end of the deploy");
+    assert.match(run.output(), /drained: no agent runs/);
+    // The restart ends the drain, so the script does not lift it.
+    assert.deepEqual(run.drains(), ["drain 7800"]);
+  } finally {
+    run.cleanup();
+  }
+});
+
+test("the restart happens at the drain deadline even if runs are active", async () => {
+  const run = deployment();
+  try {
+    const sha = await busyDeploy(run, { PAPERCLIP_DEPLOY_DRAIN_MAX_WAIT: "1" });
+    await run.until(() => run.output().includes(`deployed ${sha}`), "the end of the deploy");
+    assert.match(run.output(), /still active after 1s \(runs=2\); proceeding anyway/);
+    assert.ok(run.lines().includes("restarted"));
+  } finally {
+    run.cleanup();
+  }
+});
+
+test("stopping the deploy lifts the drain", async () => {
+  const run = deployment();
+  try {
+    await busyDeploy(run);
+    await run.until(() => run.output().includes("draining:"), "the drain");
+    const worker = Number(readFileSync(path.join(run.cli, ".deploy-worker"), "utf8").split("\n")[0]);
+    process.kill(-worker, "SIGTERM");
+    await run.until(() => run.drains().includes("lifted"), "the drain to be lifted");
+    assert.ok(!run.lines().includes("restarted"));
+  } finally {
+    run.cleanup();
+  }
+});
+
+test("without a drain, or once someone stops it, the deploy waits for a quiet window", async () => {
+  for (const [name, env] of [["refused", {}], ["off", { PAPERCLIP_DEPLOY_DRAIN_MAX_WAIT: "0" }], ["stopped", {}]]) {
+    const run = deployment();
+    try {
+      if (name === "refused") run.touch("no-drain");
+      const sha = await busyDeploy(run, env);
+      if (name === "stopped") {
+        await run.until(() => run.output().includes("draining:"), "the drain");
+        rmSync(path.join(run.root, "draining"));
+        await run.until(() => run.output().includes("the drain was stopped"), "the script to notice");
+      } else {
+        await run.until(() => run.output().includes("waiting for agent runs"), "the wait");
+      }
+      await delay(700);
+      assert.ok(!run.lines().includes("restarted"), name);
+      rmSync(path.join(run.root, "busy"));
+      await run.until(() => run.output().includes(`deployed ${sha}`), "the end of the deploy");
+      assert.match(run.output(), /quiet window: no agent processes/);
+      assert.deepEqual(run.drains(), name === "stopped" ? ["drain 7800"] : []);
+    } finally {
+      run.cleanup();
+    }
   }
 });
 

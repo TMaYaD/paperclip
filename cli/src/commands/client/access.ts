@@ -1,3 +1,4 @@
+import { MAX_TASK_DRAIN_TTL_MS } from "@paperclipai/shared";
 import { Command } from "commander";
 import { handleBoardError, isPcBinary } from "../board/client.js";
 import { handleBoardWhoami } from "../board/agent-auth.js";
@@ -23,6 +24,10 @@ interface QueryOptions extends CompanyOptions {
   status?: string;
   requestType?: string;
   url?: string;
+}
+
+interface DrainStartOptions extends BaseClientOptions {
+  ttl?: string;
 }
 
 export function registerAccessCommands(program: Command): void {
@@ -284,6 +289,8 @@ export function registerAccessCommands(program: Command): void {
       }),
   );
 
+  addDrainCommands(instance);
+
   const sidebar = program.command("sidebar").description("Sidebar preference and badge operations");
   addSimpleGet(sidebar, "preferences", "Get current sidebar preferences", "/api/sidebar-preferences/me");
   addJsonPut(sidebar, "preferences:update", "Update current sidebar preferences", "/api/sidebar-preferences/me");
@@ -370,6 +377,47 @@ interface WhoamiOptions extends BaseClientOptions {
   as?: string;
   company?: string;
   companyId?: string;
+}
+
+function addDrainCommands(instance: Command): void {
+  const drain = instance.command("drain").description("Hold new agent runs on this server while running ones finish");
+  addCommonClientOptions(
+    drain
+      .command("start")
+      .description("Stop starting agent runs until the drain is stopped, expires, or the server restarts")
+      .option("--ttl <seconds>", "End the drain by itself after this many seconds (at most 86400)")
+      .action(async (opts: DrainStartOptions) => {
+        try {
+          const ctx = resolveCommandContext(opts);
+          const body = opts.ttl === undefined ? {} : { ttlMs: parseDrainTtlMs(opts.ttl) };
+          printOutput(await ctx.api.post("/api/instance/task-drain", body), { json: ctx.json });
+        } catch (err) {
+          handleCommandError(err);
+        }
+      }),
+  );
+  addSimpleGet(drain, "status", "Show whether a drain is active and how many runs are still going", "/api/instance/task-drain");
+  addCommonClientOptions(
+    drain
+      .command("stop")
+      .description("End the drain and start the runs that waited")
+      .action(async (opts: BaseClientOptions) => {
+        try {
+          const ctx = resolveCommandContext(opts);
+          printOutput(await ctx.api.delete("/api/instance/task-drain"), { json: ctx.json });
+        } catch (err) {
+          handleCommandError(err);
+        }
+      }),
+  );
+}
+
+function parseDrainTtlMs(value: string): number {
+  const ttlMs = Number(value) * 1000;
+  if (!Number.isInteger(ttlMs) || ttlMs <= 0 || ttlMs > MAX_TASK_DRAIN_TTL_MS) {
+    throw new Error(`--ttl must be a number of seconds from 1 to ${MAX_TASK_DRAIN_TTL_MS / 1000}.`);
+  }
+  return ttlMs;
 }
 
 function shouldUseBoardWhoami(opts: WhoamiOptions): boolean {
