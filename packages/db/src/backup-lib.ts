@@ -132,6 +132,16 @@ export function finishedBackupArchives(names: string[]): string[] {
   return names.filter((name) => name.endsWith(".sql.gz") && !present.has(name.slice(0, -".gz".length)));
 }
 
+/** True while any process is writing a backup. One without a write for 5 minutes died. */
+export function isBackupBeingWritten(backupDir: string, filenamePrefix = "paperclip"): boolean {
+  if (!existsSync(backupDir)) return false;
+  return readdirSync(backupDir).some((name) => {
+    if (!name.startsWith(`${filenamePrefix}-`) || !name.endsWith(PARTIAL_SUFFIX)) return false;
+    const stat = statSync(resolve(backupDir, name), { throwIfNoEntry: false });
+    return stat !== undefined && stat.mtimeMs > Date.now() - 5 * 60 * 1000;
+  });
+}
+
 /** Persist the finished bytes, then give them their final name in one step. */
 async function publishBackupFile(partialFile: string, backupFile: string): Promise<void> {
   const file = await openFile(partialFile, "r+");

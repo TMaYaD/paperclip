@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { gzipSync } from "node:zlib";
@@ -63,6 +63,23 @@ describe("database backup owner", () => {
     await expect(run("idle")).rejects.toMatchObject({ status: 409 });
     finish(); await backup;
     expect(idleWorkSnapshot().active).toBe(0);
+  });
+
+  it("skips a scheduled backup while another process writes one", async () => {
+    const partial = path.join(directory, "paperclip-20260101-000000.sql.gz.partial");
+    await writeFile(partial, "in progress");
+    expect(await owner()("scheduled")).toBeNull();
+    expect(runDatabaseBackup).not.toHaveBeenCalled();
+    expect(idleWorkSnapshot().active).toBe(0);
+    // A person asked for this one, and a restart after sleep needs its own.
+    expect(await owner()("manual")).not.toBeNull();
+    await markIdleBackupWakeRequired(directory);
+    expect(await owner()("scheduled")).not.toBeNull();
+    // A dump that stopped writing died, so it holds nothing back.
+    const old = new Date(Date.now() - 6 * 60_000);
+    await utimes(partial, old, old);
+    expect(await owner()("scheduled")).not.toBeNull();
+    expect(runDatabaseBackup).toHaveBeenCalledTimes(3);
   });
 
   it.each(["dump", "integrity", "retention"])("retains the marker and releases the receipt after %s failure", async failure => {

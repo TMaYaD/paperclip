@@ -47,6 +47,7 @@ export {
 } from "./test-embedded-postgres.js";
 export {
   finishedBackupArchives,
+  isBackupBeingWritten,
   runDatabaseBackup,
   runDatabaseRestore,
   formatDatabaseBackupResult,
