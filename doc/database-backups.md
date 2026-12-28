@@ -136,7 +136,8 @@ and in the default sibling `health/` directory.
 A dump that is still being written ends in `.partial`. It gets its final `.sql.gz`
 name only when it is complete, so an interrupted dump never counts as a backup in
 retention or in `/api/health`. The next backup removes `.partial` files that have
-not changed for 24 hours. Earlier releases wrote straight to the final name: a
+not changed for 24 hours. The server skips its automatic backup while another
+process, such as a deploy, is writing one to the same directory. Earlier releases wrote straight to the final name: a
 `.sql.gz` file that still has a `.sql` file of the same name beside it was
 interrupted and cannot be restored in full.
 

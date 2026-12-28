@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { formatDatabaseBackupResult, runDatabaseBackup, type BackupRetentionPolicy } from "@paperclipai/db";
+import { formatDatabaseBackupResult, isBackupBeingWritten, runDatabaseBackup, type BackupRetentionPolicy } from "@paperclipai/db";
 import { conflict } from "../errors.js";
 import type { InstanceDatabaseBackupRunResult, InstanceDatabaseBackupTrigger } from "../routes/instance-database-backups.js";
 import { beginIdleTrackedWork } from "./task-admission.js";
@@ -28,6 +28,13 @@ export function createDatabaseBackupOwner(options: {
         return null;
       }
       throw conflict(message);
+    }
+    // A deploy or the CLI can be dumping the same database. That one counts as this
+    // hour's backup. After a sleep, the server still owes its own verified backup.
+    if (trigger === "scheduled" && !existsSync(idleBackupWakeMarker(options.backupDir))
+      && isBackupBeingWritten(options.backupDir)) {
+      options.logger.warn("Skipping scheduled database backup because another process is writing one");
+      return null;
     }
 
     databaseBackupInFlight = true;
