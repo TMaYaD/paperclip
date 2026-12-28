@@ -18,12 +18,13 @@ BUILD_WHEN="${PAPERCLIP_DEPLOY_BUILD_WHEN:-now}"
 QUIET_MINUTES="${PAPERCLIP_DEPLOY_QUIET_MINUTES:-2}"      # no run-log writes for this long
 QUIET_MAX_WAIT="${PAPERCLIP_DEPLOY_QUIET_MAX_WAIT:-7200}"  # seconds; 0 = wait forever
 QUIET_POLL="${PAPERCLIP_DEPLOY_QUIET_POLL:-30}"            # whole seconds between checks for a quiet window
+DRAIN_MAX_WAIT="${PAPERCLIP_DEPLOY_DRAIN_MAX_WAIT:-7200}"  # seconds for agent runs to finish before the restart; 0 = wait for a quiet window instead
 HEALTH_TIMEOUT="${PAPERCLIP_DEPLOY_HEALTH_TIMEOUT:-240}"   # seconds after a restart
 INSTALL_ATTEMPTS="${PAPERCLIP_DEPLOY_INSTALL_ATTEMPTS:-3}"
 BACKUP_MAX_AGE="${PAPERCLIP_DEPLOY_BACKUP_MAX_AGE_MINUTES:-90}"  # reuse a finished dump this recent; 0 = always dump
 BACKUP_MAX_WAIT="${PAPERCLIP_DEPLOY_BACKUP_MAX_WAIT:-7200}"      # seconds to wait for a dump that is already running
 INSTALL_RETRY_DELAY="${PAPERCLIP_DEPLOY_INSTALL_RETRY_DELAY:-600}"
-WAIT_INTERVAL="${PAPERCLIP_DEPLOY_WAIT_INTERVAL:-10}"      # seconds between checks on a running deploy
+WAIT_INTERVAL="${PAPERCLIP_DEPLOY_WAIT_INTERVAL:-10}"      # seconds between checks on a running deploy or a drain
 
 # gitmon stops this script on every push. The deploy itself therefore runs as a
 # worker in its own process group, which that signal does not reach. Only the
@@ -138,25 +139,27 @@ agent_activity() {
   echo "$procs $recent"
 }
 
-# With $1, the installed revision, the wait also ends when the service no longer has
-# to be left alone: it came back on $1 after a crash, or it does not come back.
+# Succeeds when the service no longer has to be left alone: it came back on the
+# installed revision $1 after a crash, or it does not come back.
+SERVICE_DOWN_SINCE=""
+service_needs_no_wait() {
+  if healthy; then
+    SERVICE_DOWN_SINCE=""
+    [ "$(running_sha || true)" = "$1" ] || return 1
+    log "$DAEMON_LABEL already restarted on $1"
+  else
+    SERVICE_DOWN_SINCE="${SERVICE_DOWN_SINCE:-$SECONDS}"
+    [ $((SECONDS - SERVICE_DOWN_SINCE)) -ge "$HEALTH_TIMEOUT" ] || return 1
+    log "$DAEMON_LABEL has not been healthy for ${HEALTH_TIMEOUT}s; not waiting for agents"
+  fi
+}
+
+# With $1, the installed revision, the wait also ends when service_needs_no_wait.
 wait_for_quiet() {
-  local waited=0 procs recent down_since=""
+  local waited=0 procs recent
   while true; do
-    if [ -n "${1:-}" ]; then
-      if healthy; then
-        down_since=""
-        if [ "$(running_sha || true)" = "$1" ]; then
-          log "$DAEMON_LABEL already restarted on $1"
-          return 0
-        fi
-      else
-        down_since="${down_since:-$SECONDS}"
-        if [ $((SECONDS - down_since)) -ge "$HEALTH_TIMEOUT" ]; then
-          log "$DAEMON_LABEL has not been healthy for ${HEALTH_TIMEOUT}s; not waiting for a quiet window"
-          return 0
-        fi
-      fi
+    if [ -n "${1:-}" ] && service_needs_no_wait "$1"; then
+      return 0
     fi
     read -r procs recent <<<"$(agent_activity)"
     if [ "$procs" = 0 ] && [ "$recent" = 0 ]; then
@@ -169,6 +172,64 @@ wait_for_quiet() {
     fi
     sleep "$QUIET_POLL"
     waited=$((waited + QUIET_POLL))
+  done
+}
+
+# The CLI's own login names the server. That login must be an instance admin.
+drain_command() { "$PAPERCLIPAI" instance drain "$@" --json </dev/null; }
+
+# Prints "<draining> <quiescent> <active run count>"; fails if the server gives no answer.
+drain_state() {
+  local status
+  status=$(drain_command status 2>/dev/null) || return 1
+  node -e 'const s = JSON.parse(process.argv[1]); console.log(s.draining, s.quiescent, s.activeRuns);' "$status" 2>/dev/null
+}
+
+DRAINING=""
+lift_drain() {
+  [ -n "$DRAINING" ] || return 0
+  DRAINING=""
+  drain_command stop >/dev/null 2>&1 || log "warning: could not lift the drain; it expires by itself"
+}
+
+# Hold new agent runs (they queue) until the running ones finish or DRAIN_MAX_WAIT
+# passes. Only the server's memory holds the drain, so the restart ends it.
+# $1 is the installed revision, as for wait_for_quiet.
+drain_agents() {
+  local started=$SECONDS draining quiescent runs=""
+  if [ "$DRAIN_MAX_WAIT" = 0 ]; then
+    wait_for_quiet "$1"
+    return
+  fi
+  # The margin covers the restart. If this script is killed, the drain still expires.
+  if ! drain_command start --ttl "$((DRAIN_MAX_WAIT + 600))" >/dev/null; then
+    log "warning: could not start a drain; waiting for a quiet window instead"
+    wait_for_quiet "$1"
+    return
+  fi
+  DRAINING=1
+  log "draining: new agent runs wait until the restart"
+  while true; do
+    if service_needs_no_wait "$1"; then
+      return 0
+    fi
+    draining=""
+    read -r draining quiescent runs <<<"$(drain_state)" || true
+    if [ "$draining" = false ]; then
+      DRAINING=""
+      log "the drain was stopped; waiting for a quiet window instead"
+      wait_for_quiet "$1"
+      return
+    fi
+    if [ "$draining" = true ] && [ "$quiescent" = true ]; then
+      log "drained: no agent runs after $((SECONDS - started))s"
+      return 0
+    fi
+    if [ $((SECONDS - started)) -ge "$DRAIN_MAX_WAIT" ]; then
+      log "agent runs still active after ${DRAIN_MAX_WAIT}s (runs=${runs:-unknown}); proceeding anyway"
+      return 0
+    fi
+    sleep "$WAIT_INTERVAL"
   done
 }
 
@@ -447,7 +508,7 @@ cd "$REPO_ROOT"
 [ -n "$WORKER_SHA" ] || supervise
 
 record_worker
-trap 'rm -f "$WORKER_RECORD" "$WORKER_RECORD.toolchain"' EXIT
+trap 'lift_drain; rm -f "$WORKER_RECORD" "$WORKER_RECORD.toolchain"' EXIT
 target_sha="$WORKER_SHA"
 current_sha=$(installed_sha)
 log "checkout HEAD $target_sha: $(git log -1 --format=%s "$target_sha" | cut -c1-80)"
@@ -518,13 +579,14 @@ fi
 
 restore_runtimes "$runtimes" "$old_payload"
 
-log "payload $target_sha installed; waiting for a quiet window to restart $DAEMON_LABEL"
-wait_for_quiet "$target_sha"
+log "payload $target_sha installed; waiting for agent runs to end before restarting $DAEMON_LABEL"
+drain_agents "$target_sha"
 if healthy && [ "$(running_sha || true)" = "$target_sha" ]; then
   park "deployed $target_sha; $DAEMON_LABEL healthy; waiting for gitmon"
 fi
 log "restarting $DAEMON_LABEL"
 restart_daemon
+DRAINING=""
 if wait_healthy; then
   park "deployed $target_sha; $DAEMON_LABEL healthy; waiting for gitmon"
 fi

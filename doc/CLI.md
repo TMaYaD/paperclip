@@ -1002,7 +1002,15 @@ npx paperclipai instance settings:general:update --payload-json '{...}'
 npx paperclipai instance settings:experimental
 npx paperclipai instance settings:experimental:update --payload-json '{...}'
 npx paperclipai instance database-backup
+npx paperclipai instance drain start [--ttl <seconds>]
+npx paperclipai instance drain status
+npx paperclipai instance drain stop
 ```
+
+`drain start` holds new agent runs on the whole server, for example before a restart. Running
+runs continue and new ones wait in the queue. The server is ready when `drain status` reports
+`quiescent: true`. The drain ends with `drain stop`, after `--ttl` seconds, or when the server
+restarts. Starting and stopping a drain needs an instance admin.
 
 Experimental features are opt-in and are provided without compatibility guarantees. They may break, change, or be removed at any time. Use them at your own risk.
 

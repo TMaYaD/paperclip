@@ -40,7 +40,7 @@ authentication separately.
 
 gitmon monitors the selected branch. On an update, `deploy.sh` compares the
 checkout revision with the installed payload, makes sure of a recent database backup,
-installs the revision, waits for a quiet period, and restarts the application.
+installs the revision, waits for agent runs to finish, and restarts the application.
 It checks `/api/health` and restores the previous payload if startup fails.
 
 The install already switches the active payload. A service that crashes or is restarted
@@ -50,6 +50,18 @@ without a second restart. If the service stays unhealthy for
 restores the previous payload if that fails too.
 
 Payload rollback does not undo database migrations.
+
+Before the restart, `deploy.sh` starts a drain (`paperclipai instance drain start`). New
+agent runs then wait in the queue while the running ones finish. When no run is left, or
+after two hours (`PAPERCLIP_DEPLOY_DRAIN_MAX_WAIT`, in seconds, at most `85800`), the
+service restarts. The restart ends the drain, and the runs that waited start. If the
+deploy stops before the restart, it lifts the drain. A drain also expires by itself 10
+minutes after the longest wait.
+
+The drain uses the CLI login of the deploy account, which must be an instance admin
+(`paperclipai connect`). If the drain cannot start, if somebody stops it
+(`paperclipai instance drain stop`), or if the longest wait is `0`, the deploy waits for a
+quiet window instead: no agent processes and no run activity for a few minutes.
 
 A revision that changes nothing in the payload is not deployed. `deploy.sh` compares
 every file changed since the installed revision with a short list of paths that no
@@ -66,7 +78,8 @@ If the server is writing a dump, the deploy waits for it, for up to two hours
 `PAPERCLIP_DEPLOY_REPO` and `PAPERCLIP_DEPLOY_API_BASE` are required. The generated
 plist supplies them from the private JSON. Other settings include
 `PAPERCLIP_DEPLOY_BUILD_WHEN`, `PAPERCLIP_DEPLOY_QUIET_MINUTES`,
-`PAPERCLIP_DEPLOY_QUIET_MAX_WAIT`, `PAPERCLIP_DEPLOY_HEALTH_TIMEOUT`,
+`PAPERCLIP_DEPLOY_QUIET_MAX_WAIT`, `PAPERCLIP_DEPLOY_DRAIN_MAX_WAIT`,
+`PAPERCLIP_DEPLOY_HEALTH_TIMEOUT`,
 `PAPERCLIP_DEPLOY_INSTALL_ATTEMPTS`, and `PAPERCLIP_DEPLOY_INSTALL_RETRY_DELAY`.
 
 ### Pushes during a deploy
