@@ -22,7 +22,8 @@ INSTALL_ATTEMPTS="${PAPERCLIP_DEPLOY_INSTALL_ATTEMPTS:-3}"
 BACKUP_MAX_AGE="${PAPERCLIP_DEPLOY_BACKUP_MAX_AGE_MINUTES:-90}"  # reuse a finished dump this recent; 0 = always dump
 BACKUP_MAX_WAIT="${PAPERCLIP_DEPLOY_BACKUP_MAX_WAIT:-7200}"      # seconds to wait for a dump that is already running
 INSTALL_RETRY_DELAY="${PAPERCLIP_DEPLOY_INSTALL_RETRY_DELAY:-600}"
-WAIT_INTERVAL="${PAPERCLIP_DEPLOY_WAIT_INTERVAL:-10}"      # seconds between checks on a running deploy
+WAIT_INTERVAL="${PAPERCLIP_DEPLOY_WAIT_INTERVAL:-10}"      # seconds between checks on a running deploy or build
+QUIET_POLL="${PAPERCLIP_DEPLOY_QUIET_POLL:-30}"            # seconds between checks for a quiet window
 
 # gitmon stops this script on every push. The deploy itself therefore runs as a
 # worker in its own process group, which that signal does not reach. Only the
@@ -30,6 +31,7 @@ WAIT_INTERVAL="${PAPERCLIP_DEPLOY_WAIT_INTERVAL:-10}"      # seconds between che
 WORKER_SHA="${PAPERCLIP_DEPLOY_WORKER_SHA:-}"
 unset PAPERCLIP_DEPLOY_WORKER_SHA
 WORKER_RECORD="$PAPERCLIP_HOME/cli/.deploy-worker"
+BUILDER_RECORD="$PAPERCLIP_HOME/cli/.deploy-builder"
 # processes that mean an agent turn is in flight (all local adapter lanes)
 AGENT_PROCESS_PATTERN="${PAPERCLIP_DEPLOY_AGENT_PATTERN:-claude-agent-acp|acpx-runtime-sidecar|codex-acp|claude --print|codex exec}"
 
@@ -53,14 +55,8 @@ case "$BUILD_RUNNER" in
   *) echo "deploy: PAPERCLIP_DEPLOY_BUILD_RUNNER must be auto, require or off" >&2; exit 2 ;;
 esac
 
-# End a deploy. The worker exits. Otherwise block until gitmon restarts us:
-# `sleep` runs in the background and we `wait` on it so the TERM trap fires
-# promptly instead of after the sleep.
-park() {
-  log "$1"
-  [ -z "$WORKER_SHA" ] || exit 0
-  idle
-}
+# Block until gitmon restarts us. `sleep` runs in the background and we `wait` on
+# it so the TERM trap fires promptly instead of after the sleep.
 idle() {
   while true; do
     sleep 3600 &
@@ -72,28 +68,29 @@ trap 'log "stopping on signal"; exit 0' TERM INT
 # A process id alone can be reused, for example after a reboot.
 process_started() { LC_ALL=C TZ=UTC ps -o lstart= -p "$1" 2>/dev/null; }
 
-record_worker() {
-  mkdir -p "$(dirname "$WORKER_RECORD")"
-  printf '%s\n%s\n%s\n' "$$" "$(process_started "$$")" "$WORKER_SHA" > "$WORKER_RECORD.$$"
-  mv -f "$WORKER_RECORD.$$" "$WORKER_RECORD"
+# Record in file $1 that process $2 works on revision $3.
+record_process() {
+  mkdir -p "$(dirname "$1")"
+  printf '%s\n%s\n%s\n' "$2" "$(process_started "$2")" "$3" > "$1.$$"
+  mv -f "$1.$$" "$1"
 }
 
-# Print the revision that a live worker is deploying; fail if there is none.
-active_worker() {
+# Print "<process id> <revision>" from record $1; fail if that process is gone.
+live_process() {
   local pid="" started="" sha=""
-  [ -f "$WORKER_RECORD" ] || return 1
-  { read -r pid; read -r started; read -r sha; } < "$WORKER_RECORD" 2>/dev/null || true
+  [ -f "$1" ] || return 1
+  { read -r pid; read -r started; read -r sha; } < "$1" 2>/dev/null || true
   case "$pid" in ''|*[!0-9]*) return 1 ;; esac
   [ -n "$started" ] && [ "$(process_started "$pid" | sed 's/ *$//')" = "$started" ] || return 1
-  echo "$sha"
+  echo "$pid $sha"
 }
 
 # Let a deploy that an earlier run started finish, then deploy the checkout.
 supervise() {
   local running target status=0
-  if running=$(active_worker); then
-    log "the deploy of $running is still running; waiting for it to finish"
-    while active_worker >/dev/null; do
+  if running=$(live_process "$WORKER_RECORD"); then
+    log "the deploy of ${running#* } is still running; waiting for it to finish"
+    while live_process "$WORKER_RECORD" >/dev/null; do
       sleep "$WAIT_INTERVAL" &
       wait $!
     done
@@ -137,21 +134,16 @@ agent_activity() {
   echo "$procs $recent"
 }
 
-wait_for_quiet() {
-  local waited=0 procs recent
-  while true; do
-    read -r procs recent <<<"$(agent_activity)"
-    if [ "$procs" = 0 ] && [ "$recent" = 0 ]; then
-      log "quiet window: no agent processes, no run activity for ${QUIET_MINUTES}m"
-      return 0
-    fi
-    if [ "$QUIET_MAX_WAIT" != 0 ] && [ "$waited" -ge "$QUIET_MAX_WAIT" ]; then
-      log "no quiet window within ${QUIET_MAX_WAIT}s (agents=$procs recent_runs=$recent); proceeding anyway"
-      return 0
-    fi
-    sleep 30
-    waited=$((waited + 30))
-  done
+# True in a quiet window, or when the wait that began at $1 (in $SECONDS) is over.
+quiet_or_overdue() {
+  local procs recent
+  read -r procs recent <<<"$(agent_activity)"
+  if [ "$procs" = 0 ] && [ "$recent" = 0 ]; then
+    log "quiet window: no agent processes, no run activity for ${QUIET_MINUTES}m"
+    return 0
+  fi
+  [ "$QUIET_MAX_WAIT" != 0 ] && [ $((SECONDS - $1)) -ge "$QUIET_MAX_WAIT" ] || return 1
+  log "no quiet window within ${QUIET_MAX_WAIT}s (agents=$procs recent_runs=$recent); proceeding anyway"
 }
 
 healthy() { curl -s -m 5 "$API_BASE/api/health" | grep -q '"status":"ok"'; }
@@ -240,9 +232,21 @@ ensure_runner_toolchain() {
   log "runner toolchain: $(cargo --version), $(rustc --version)"
 }
 
-# The staged payload keeps a marker instead of a binary when the build skipped it.
+# Where the installer puts the payload of revision $1.
+payload_dir() { echo "$PAPERCLIP_HOME/cli/installs/git/$(printf '%.12s' "$1")"; }
+
+# Run the CLI inside the payload at $1, active or not, with the managed command's Node.
+payload_cli() {
+  local payload="$1" node_bin
+  shift
+  node_bin=$(sed -n "s/^exec '\([^']*\)' .*/\1/p" "$PAPERCLIPAI" 2>/dev/null || true)
+  [ -x "$node_bin" ] || node_bin=$(command -v node)
+  PATH="$(dirname "$node_bin"):$PATH" "$node_bin" "$payload/node_modules/paperclipai/dist/index.js" "$@"
+}
+
+# The payload at $1 keeps a marker instead of a binary when the build skipped it.
 runner_binary_present() {
-  local bin="$PAPERCLIP_HOME/cli/current/node_modules/@paperclipai/server/dist/vendor/paperclip-runner/bin"
+  local bin="$1/node_modules/@paperclipai/server/dist/vendor/paperclip-runner/bin"
   [ -d "$bin" ] && [ ! -e "$bin/.paperclip-runnerd-skipped" ] &&
     [ -n "$(find "$bin" -name paperclip-runnerd -type f 2>/dev/null | head -1)" ]
 }
@@ -265,12 +269,12 @@ payload_runtimes() {
   done
 }
 
-# Copy provider $2's runtimes from the payload at $1 into the active payload, and
+# Copy provider $2's runtimes from the payload at $1 into the payload at $3, and
 # print each copied directory. Uses copy-on-write clones where the disk has them.
 copy_runtime() {
   local from to source target
   from="$(runtime_assets_dir "$1")/$2"
-  to="$(runtime_assets_dir "$PAPERCLIP_HOME/cli/current")/$2"
+  to="$(runtime_assets_dir "$3")/$2"
   for source in "$from"/*; do
     target="$to/$(basename "$source")"
     [ -d "$source" ] && [ ! -L "$source" ] && [ ! -e "$target" ] || continue
@@ -298,7 +302,7 @@ discard_copies() {
   done <<<"$1"
 }
 
-# Set up each runtime in $1 (whitespace separated) again in the active payload,
+# Set up each runtime in $1 (whitespace separated) again in the new payload at $3,
 # starting from the copy in the previous payload at $2. Setup checks an existing
 # runtime against the new release's own pins, so a copy is used only if it still
 # matches; otherwise setup installs it again. A failure never blocks a deploy.
@@ -307,16 +311,16 @@ restore_runtimes() {
   for provider in $1; do
     log "setting up the $provider runtime in the new payload"
     copies=""
-    [ -z "$2" ] || copies=$(copy_runtime "$2" "$provider")
+    [ -z "$2" ] || copies=$(copy_runtime "$2" "$provider" "$3")
     if [ -n "$copies" ]; then
-      if "$PAPERCLIPAI" runtime setup "$provider"; then
+      if payload_cli "$3" runtime setup "$provider"; then
         log "$provider runtime ready (reused from the previous payload)"
         continue
       fi
       log "the previous $provider runtime does not match this release; installing it again"
       discard_copies "$copies"
     fi
-    if "$PAPERCLIPAI" runtime setup "$provider"; then
+    if payload_cli "$3" runtime setup "$provider"; then
       log "$provider runtime ready"
     else
       log "warning: $provider runtime setup failed; its agents cannot start until 'paperclipai runtime setup $provider' succeeds"
@@ -416,8 +420,11 @@ running_sha() {
 # The service must already run $1: a deploy stopped before its restart still has
 # a payload to activate. Any doubt means a normal deploy.
 payload_unaffected() {
+  [ -n "$1" ] && [ "$(running_sha || true)" = "$1" ] && nothing_shipped_between "$1" "$2"
+}
+
+nothing_shipped_between() {
   local files file
-  [ -n "$1" ] && [ "$(running_sha || true)" = "$1" ] || return 1
   # Without --no-renames, code moved into tests/ would list only its new path.
   files=$(git -c core.quotePath=true diff --name-only --no-renames "$1" "$2" -- 2>/dev/null) || return 1
   while IFS= read -r file; do
@@ -425,93 +432,229 @@ payload_unaffected() {
   done <<<"$files"
 }
 
+# Build revision $1 and prepare its payload. This never touches the database or the
+# service, so it can run while an earlier payload waits for its restart.
+build_revision() {
+  local target_sha="$1" payload old_payload runtimes build_only="" attempt=1 since=$SECONDS
+  payload=$(payload_dir "$target_sha")
+  if [ "$BUILD_WHEN" = idle ]; then
+    log "waiting for a quiet window before building"
+    until quiet_or_overdue "$since"; do sleep "$QUIET_POLL"; done
+  fi
+
+  # Cold Rust builds are CPU-heavy, so this runs after the quiet window.
+  # The checkout can move to a newer revision while this one builds.
+  RUNNER_TOOLCHAIN_FILE="$BUILDER_RECORD.toolchain"
+  git show "$target_sha:packages/paperclip-runner/rust-toolchain.toml" > "$RUNNER_TOOLCHAIN_FILE" 2>/dev/null || rm -f "$RUNNER_TOOLCHAIN_FILE"
+  if [ "$BUILD_RUNNER" != off ]; then
+    [ "$BUILD_RUNNER" = require ] && export PAPERCLIP_RUNNER_REQUIRE_BINARY=1
+    if ! ensure_runner_toolchain; then
+      if [ "$BUILD_RUNNER" = require ]; then
+        log "runner toolchain unavailable and PAPERCLIP_DEPLOY_BUILD_RUNNER=require; not building $target_sha"
+        exit 1
+      fi
+      log "warning: continuing without a runner toolchain; the payload will ship without paperclip-runnerd"
+    fi
+  fi
+
+  # Read before an older installer switches `current` to the new payload.
+  old_payload=$(cd -P "$PAPERCLIP_HOME/cli/current" 2>/dev/null && pwd -P || true)
+  runtimes=$(payload_runtimes "$old_payload")
+
+  # An installed CLI from before --build-only switches to the payload right away.
+  case "$("$PAPERCLIPAI" install --help 2>/dev/null || true)" in *--build-only*) build_only=--build-only ;; esac
+  # shellcheck disable=SC2086 # empty means no argument
+  until "$PAPERCLIPAI" install --ref "$target_sha" --repo "$DEPLOY_REPO" --yes $build_only; do
+    if [ "$attempt" -ge "$INSTALL_ATTEMPTS" ]; then
+      log "install of $target_sha failed after $attempt attempt(s)"
+      exit 1
+    fi
+    if [ "$(git rev-parse HEAD)" != "$target_sha" ]; then
+      log "install of $target_sha failed; a newer revision is waiting"
+      exit 1
+    fi
+    attempt=$((attempt + 1))
+    log "install failed; attempt $attempt/$INSTALL_ATTEMPTS in ${INSTALL_RETRY_DELAY}s"
+    sleep "$INSTALL_RETRY_DELAY"
+  done
+  if [ ! -d "$payload" ]; then
+    log "install finished but there is no payload at $payload"
+    exit 1
+  fi
+
+  if [ "$BUILD_RUNNER" != off ] && [ -f "$RUNNER_TOOLCHAIN_FILE" ]; then
+    if runner_binary_present "$payload"; then
+      log "payload includes paperclip-runnerd"
+    else
+      log "warning: payload has no paperclip-runnerd; native Runner agents cannot start until a build with a Rust toolchain is installed"
+    fi
+  fi
+  restore_runtimes "$runtimes" "$old_payload" "$payload"
+}
+
+# The build runs in its own process group, so it can be paused as a whole.
+start_builder() {
+  building="$1"
+  set -m
+  build_revision "$1" &
+  builder_pid=$!
+  set +m
+  record_process "$BUILDER_RECORD" "$builder_pid" "$1"
+}
+pause_builder() { [ -z "$building" ] || kill -STOP -- "-$builder_pid" 2>/dev/null || true; }
+resume_builder() { [ -z "$building" ] || kill -CONT -- "-$builder_pid" 2>/dev/null || true; }
+
+# End a build that this worker, or an earlier one that was killed, left behind.
+# A paused build would otherwise hold the installer's build lock forever.
+stop_recorded_builder() {
+  local pid i
+  if pid=$(live_process "$BUILDER_RECORD"); then
+    pid=${pid%% *}
+    kill -TERM -- "-$pid" 2>/dev/null || true
+    kill -CONT -- "-$pid" 2>/dev/null || true
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+      kill -0 -- "-$pid" 2>/dev/null || break
+      sleep 0.2
+    done
+    kill -KILL -- "-$pid" 2>/dev/null || true
+  fi
+  rm -f "$BUILDER_RECORD" "$BUILDER_RECORD.toolchain"
+}
+
+# Set `next` to the revision to build now, or fail. The worker starts with its own
+# revision and then follows the checkout, so pushes during a build become one build.
+choose_next() {
+  local head current_sha
+  if [ -z "$considered" ]; then
+    head="$WORKER_SHA"
+  else
+    head=$(git rev-parse HEAD)
+    [ "$head" != "$considered" ] && [ "$head" != "$deferred" ] || return 1
+    if [ -n "$ready" ]; then
+      # Building ahead must leave `current` on the running payload, which is what a
+      # rollback returns to. An older installer has already switched it.
+      [ "$BUILD_WHEN" = now ] && [ "$(installed_sha)" != "$ready" ] || return 1
+    fi
+    if ! git diff --quiet "$WORKER_SHA" "$head" -- deploy/macos/deploy.sh; then
+      log "$head changes this script; the next deploy builds it"
+      deferred="$head"
+      return 1
+    fi
+  fi
+  considered="$head"
+  log "checkout HEAD $head: $(git log -1 --format=%s "$head" | cut -c1-80)"
+  if [ -n "$ready" ]; then
+    if nothing_shipped_between "$ready" "$head"; then
+      log "$head changes nothing shipped since $ready; nothing to build"
+      return 1
+    fi
+    log "building $head while $ready waits for its restart"
+  else
+    current_sha=$(installed_sha)
+    if [ "$head" = "$current_sha" ]; then
+      log "installed payload already at $head"
+      return 1
+    fi
+    if payload_unaffected "$current_sha" "$head"; then
+      log "$head changes nothing shipped since installed payload $current_sha; nothing to deploy"
+      return 1
+    fi
+    log "installed payload is ${current_sha:-unknown}; deploying $head"
+  fi
+  next="$head"
+}
+
+# True once the running build has published its payload. It then only has to set up
+# runtimes, and activating another payload would delete it.
+newer_payload_published() { [ -n "$building" ] && [ -d "$(payload_dir "$building")" ]; }
+
+# Switch to the payload of $ready and restart the service. The caller has paused any build.
+activate_ready() {
+  local attempt=1
+  while [ "$(installed_sha)" != "$ready" ]; do
+    # Without its payload this would be a full build, in the middle of the quiet window.
+    if [ ! -d "$(payload_dir "$ready")" ] || [ "$attempt" -gt 3 ]; then
+      log "could not switch to the payload of $ready; not restarting"
+      return 0
+    fi
+    [ "$attempt" = 1 ] || sleep "$WAIT_INTERVAL"
+    attempt=$((attempt + 1))
+    "$PAPERCLIPAI" install --ref "$ready" --repo "$DEPLOY_REPO" --yes || true
+  done
+  log "restarting $DAEMON_LABEL"
+  restart_daemon || log "the restart command failed"
+  if wait_healthy; then
+    log "deployed $ready; $DAEMON_LABEL healthy"
+    return 0
+  fi
+  log "server not healthy within ${HEALTH_TIMEOUT}s; rolling the payload back"
+  "$PAPERCLIPAI" update --rollback --yes || log "rollback command failed"
+  restart_daemon || log "restart after rollback failed"
+  if wait_healthy; then
+    log "ROLLED BACK to $(installed_sha) after a failed deploy of $ready"
+  else
+    log "server unhealthy after rollback; manual attention needed"
+  fi
+}
+
 cd "$REPO_ROOT"
 [ -n "$WORKER_SHA" ] || supervise
 
-record_worker
-trap 'rm -f "$WORKER_RECORD" "$WORKER_RECORD.toolchain"' EXIT
-target_sha="$WORKER_SHA"
-current_sha=$(installed_sha)
-log "checkout HEAD $target_sha: $(git log -1 --format=%s "$target_sha" | cut -c1-80)"
-# The checkout can move to a newer revision while this one deploys.
-RUNNER_TOOLCHAIN_FILE="$WORKER_RECORD.toolchain"
-git show "$target_sha:packages/paperclip-runner/rust-toolchain.toml" > "$RUNNER_TOOLCHAIN_FILE" 2>/dev/null || rm -f "$RUNNER_TOOLCHAIN_FILE"
+stop_recorded_builder
+record_process "$WORKER_RECORD" "$$" "$WORKER_SHA"
+trap 'stop_recorded_builder; rm -f "$WORKER_RECORD"' EXIT
 
-if [ "$target_sha" = "$current_sha" ]; then
-  park "installed payload already at $target_sha; waiting for gitmon"
-fi
-if payload_unaffected "$current_sha" "$target_sha"; then
-  park "$target_sha changes nothing shipped since installed payload $current_sha; nothing to deploy; waiting for gitmon"
-fi
-log "installed payload is ${current_sha:-unknown}; deploying $target_sha"
-
-# A build that gitmon interrupted (a second push mid-build) can leave a staging
-# directory behind; the installer never reuses one, so clear old ones.
+# A build that was stopped can leave a staging directory behind; the installer
+# never reuses one, so clear old ones.
 find "$PAPERCLIP_HOME/cli/installs/git" -maxdepth 1 -name '.*.tmp-*' -mmin +1440 -exec rm -rf {} + 2>/dev/null || true
 
-if [ "$BUILD_WHEN" = idle ]; then
-  log "waiting for a quiet window before building"
-  wait_for_quiet
-fi
+next=""         # the revision that choose_next picked
+considered=""   # the last revision that choose_next decided on
+deferred=""     # a revision left to the next worker
+building=""     # the revision being built
+builder_pid=""
+ready=""        # the built revision that waits for a restart
+ready_since=0   # when the first payload since the last restart was ready
+backed_up=1     # whether $ready has a database backup
 
-# Cold Rust builds are CPU-heavy, so this runs after the quiet window.
-if [ "$BUILD_RUNNER" != off ]; then
-  [ "$BUILD_RUNNER" = require ] && export PAPERCLIP_RUNNER_REQUIRE_BINARY=1
-  if ! ensure_runner_toolchain; then
-    if [ "$BUILD_RUNNER" = require ]; then
-      park "runner toolchain unavailable and PAPERCLIP_DEPLOY_BUILD_RUNNER=require; payload unchanged; waiting for the next push"
+# Build and restart independently: while one payload waits for a quiet window, the
+# newest revision builds, and replaces the waiting payload if it is ready first.
+while true; do
+  if [ -n "$building" ] && ! kill -0 "$builder_pid" 2>/dev/null; then
+    if wait "$builder_pid"; then
+      if [ -n "$ready" ]; then log "$building replaces $ready, which was still waiting"; else ready_since=$SECONDS; fi
+      ready="$building"
+      backed_up=0
+    else
+      log "$building was not built"
     fi
-    log "warning: continuing without a runner toolchain; the payload will ship without paperclip-runnerd"
+    building=""
+    rm -f "$BUILDER_RECORD"
   fi
-fi
+  if [ -z "$building" ] && choose_next; then start_builder "$next"; fi
 
-log "database backup"
-back_up_database
-
-# Read before the install switches `current` to the new payload.
-old_payload=$(cd -P "$PAPERCLIP_HOME/cli/current" 2>/dev/null && pwd -P || true)
-runtimes=$(payload_runtimes "$old_payload")
-
-attempt=1
-until "$PAPERCLIPAI" install --ref "$target_sha" --repo "$DEPLOY_REPO" --yes; do
-  if [ "$attempt" -ge "$INSTALL_ATTEMPTS" ]; then
-    park "install of $target_sha failed after $attempt attempt(s); payload unchanged; waiting for the next push"
-  fi
-  if [ "$(git rev-parse HEAD)" != "$target_sha" ]; then
-    park "install of $target_sha failed; payload unchanged; a newer revision is waiting"
-  fi
-  attempt=$((attempt + 1))
-  log "install failed; attempt $attempt/$INSTALL_ATTEMPTS in ${INSTALL_RETRY_DELAY}s"
-  sleep "$INSTALL_RETRY_DELAY"
-done
-
-new_sha=$(installed_sha)
-if [ "$new_sha" != "$target_sha" ]; then
-  park "install finished but install.json records ${new_sha:-nothing}; not restarting"
-fi
-
-if [ "$BUILD_RUNNER" != off ] && [ -f "$RUNNER_TOOLCHAIN_FILE" ]; then
-  if runner_binary_present; then
-    log "payload includes paperclip-runnerd"
+  if [ -n "$ready" ]; then
+    # Here, not in the build: a restart must never cut off a dump.
+    if [ "$backed_up" = 0 ]; then
+      log "database backup"
+      back_up_database
+      backed_up=1
+      log "payload $ready built; waiting for a quiet window to restart $DAEMON_LABEL"
+    fi
+    if ! newer_payload_published && quiet_or_overdue "$ready_since"; then
+      pause_builder
+      if ! newer_payload_published; then
+        activate_ready
+        ready=""
+      fi
+      resume_builder
+      continue
+    fi
+    sleep "$QUIET_POLL"
+  elif [ -n "$building" ]; then
+    sleep "$WAIT_INTERVAL"
   else
-    log "warning: payload has no paperclip-runnerd; native Runner agents cannot start until a build with a Rust toolchain is installed"
+    break
   fi
-fi
-
-restore_runtimes "$runtimes" "$old_payload"
-
-log "payload $target_sha installed; waiting for a quiet window to restart $DAEMON_LABEL"
-wait_for_quiet
-log "restarting $DAEMON_LABEL"
-restart_daemon
-if wait_healthy; then
-  park "deployed $target_sha; $DAEMON_LABEL healthy; waiting for gitmon"
-fi
-
-log "server not healthy within ${HEALTH_TIMEOUT}s; rolling the payload back"
-"$PAPERCLIPAI" update --rollback --yes || log "rollback command failed"
-restart_daemon || log "restart after rollback failed"
-if wait_healthy; then
-  park "ROLLED BACK to $(installed_sha) after a failed deploy of $target_sha; waiting for gitmon"
-fi
-park "server unhealthy after rollback; manual attention needed"
+done
+log "nothing more to deploy; waiting for gitmon"

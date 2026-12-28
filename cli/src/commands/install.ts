@@ -11,6 +11,7 @@ import {
   assertManagedShimWritable,
   buildNextManifest,
   flipCurrentAtomic,
+  initializeInstallStore,
   payloadPathFor,
   pruneInstallPayloads,
   readInstallManifest,
@@ -30,7 +31,7 @@ export const PUBLIC_NPM_REGISTRY = "https://registry.npmjs.org";
 const DEFAULT_GITHUB_REPO = "paperclipai/paperclip";
 const EXACT_VERSION_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 
-export type InstallOptions = { canary?: boolean; version?: string; ref?: string; repo?: string; yes?: boolean };
+export type InstallOptions = { canary?: boolean; version?: string; ref?: string; repo?: string; yes?: boolean; buildOnly?: boolean };
 
 export type CommandRunner = (
   file: string,
@@ -370,6 +371,7 @@ export async function installCommand(
   assertSupportedNodeVersion();
   const runCommand = dependencies.runCommand ?? runCommandWithDiagnostics;
   const gitRequest = resolveGitInstallRequest(options);
+  if (options.buildOnly && !gitRequest) throw new Error("--build-only requires --ref.");
   if (gitRequest) {
     await confirmGitInstall(options, gitRequest.repo, gitRequest.ref);
     // A full sha skips api.github.com: the tarball download below takes it
@@ -380,6 +382,15 @@ export async function installCommand(
       ? gitRequest.ref.toLowerCase()
       : await resolveGitHubRef(gitRequest.repo, gitRequest.ref, runCommand);
     const paths = resolveInstallStorePaths();
+    if (options.buildOnly) {
+      // Only the build workspace is locked, so the active install can still be
+      // switched or rolled back while this runs. Until this payload is activated,
+      // the next install that switches removes it.
+      initializeInstallStore(paths);
+      const built = await installGitPayload(gitRequest.repo, sha, runCommand, paths);
+      console.log(pc.green(`${built.reused ? "Already built" : "Built"} paperclipai git payload ${sha.slice(0, 12)}; the active install is unchanged.`));
+      return;
+    }
     const installed = await withInstallStoreLock(async () => {
       assertManagedShimWritable(paths);
       const currentManifest = readInstallManifest(paths);

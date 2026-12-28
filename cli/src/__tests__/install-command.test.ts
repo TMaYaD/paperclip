@@ -172,6 +172,29 @@ describe("managed install commands", () => {
     assertSelfContainedPayload(manifest!.payloadPath);
   });
 
+  it("builds a ref without switching to it, even while the install store is locked", async () => {
+    const paths = resolveInstallStorePaths();
+    const [active, next] = ["a".repeat(40), "b".repeat(40)];
+    await installCommand({ ref: active, repo: "HenkDz/paperclip", yes: true }, { runCommand: createGitCheckoutRunCommand(active) });
+    const before = { manifest: readInstallManifest(paths), current: fs.readlinkSync(paths.currentPath) };
+
+    const runCommand = createGitCheckoutRunCommand(next);
+    await withInstallStoreLock(
+      () => installCommand({ ref: next, repo: "HenkDz/paperclip", yes: true, buildOnly: true }, { runCommand }),
+      paths,
+    );
+    expect({ manifest: readInstallManifest(paths), current: fs.readlinkSync(paths.currentPath) }).toEqual(before);
+    assertSelfContainedPayload(payloadPathFor(paths, "git", next.slice(0, 12)));
+
+    await installCommand({ ref: next, repo: "HenkDz/paperclip", yes: true }, { runCommand });
+    expect(readInstallManifest(paths)).toMatchObject({ sha: next, previous: [{ sha: active }] });
+    expect(runCommand.mock.calls.filter(([command, args]) => command === "curl" && args.includes("--output"))).toHaveLength(1);
+  });
+
+  it("refuses to build only without a git ref", async () => {
+    await expect(installCommand({ buildOnly: true })).rejects.toThrow("--build-only requires --ref");
+  });
+
   it("installs a full commit SHA without asking GitHub to resolve it", async () => {
     const sha = "d".repeat(40);
     const runCommand = createGitCheckoutRunCommand(sha);

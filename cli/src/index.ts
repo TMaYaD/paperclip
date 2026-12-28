@@ -85,6 +85,7 @@ program
   .option("--version <version>", "Install an exact published npm version")
   .option("--ref <ref>", "Install a GitHub branch, tag, or commit SHA")
   .option("--repo <owner/name>", "Override the GitHub repository used with --ref")
+  .option("--build-only", "Build the --ref payload without switching to it; installing the same ref later activates it")
   .option("-y, --yes", "Consent to git-ref code execution and supported shell PATH updates without prompting")
   .action(installCommand);
 

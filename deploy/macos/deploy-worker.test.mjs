@@ -31,21 +31,47 @@ function deployment() {
     writeFileSync(path.join(bin, name), `#!/bin/sh\n${body}\n`);
     chmodSync(path.join(bin, name), 0o755);
   };
-  command("sudo", 'case "$*" in *kickstart*) echo "restarted" >> "$TEST_ROOT/log" ;; esac');
-  command("curl", `printf '{"status":"ok"}'`);
-  command("pgrep", "exit 1");
-  // An install blocks until the test creates "<sha>.go"; "<sha>.fail" makes it fail.
+  const installed = '$(sed -n \'s/.*"sha":"\\([^"]*\\).*/\\1/p\' "$HOME/.paperclip/cli/install.json")';
+  command("sudo", `
+case "$*" in *kickstart*) ;; *) exit 0 ;; esac
+while [ -e "$TEST_ROOT/hold-restart" ]; do touch "$TEST_ROOT/restarting"; sleep 0.1; done
+printf %s "${installed}" > "$TEST_ROOT/running"
+echo "restarted ${installed}" >> "$TEST_ROOT/log"`);
+  // The service is unhealthy on a revision that has "<sha>.sick".
+  command("curl", `
+running=$(cat "$TEST_ROOT/running" 2>/dev/null)
+[ ! -e "$TEST_ROOT/$running.sick" ] || exit 7
+printf '{"status":"ok","commit":"%s"}' "$running"`);
+  // Agents are busy while "busy" exists.
+  command("pgrep", '[ -e "$TEST_ROOT/busy" ] && echo 1');
+  // A build blocks until the test creates "<sha>.go"; "<sha>.fail" makes it fail.
+  // Like the installer, switching deletes every payload except the last three.
   command("paperclipai", `
-[ "$1" = install ] || exit 0
-echo "install $3" >> "$TEST_ROOT/log"
-while [ ! -e "$TEST_ROOT/$3.go" ]; do sleep 0.1; done
-[ ! -e "$TEST_ROOT/$3.fail" ] || exit 1
-printf '{"sha":"%s"}' "$3" > "$HOME/.paperclip/cli/install.json"
-echo "installed $3" >> "$TEST_ROOT/log"`);
+[ ! -e "$TEST_ROOT/old-installer" ] && help=--build-only || help=
+case "$*" in
+  "install --help") echo "$help"; exit 0 ;;
+  db:backup*) echo backup >> "$TEST_ROOT/log"; echo '"backupFile": "dump"'; exit 0 ;;
+  "update --rollback"*) cp "$TEST_ROOT/previous.json" "$HOME/.paperclip/cli/install.json"; echo rollback >> "$TEST_ROOT/log"; exit 0 ;;
+  install*) ;;
+  *) exit 0 ;;
+esac
+cli="$HOME/.paperclip/cli"
+payload="$cli/installs/git/$(printf %.12s "$3")"
+if [ ! -d "$payload" ]; then
+  echo "build $3" >> "$TEST_ROOT/log"
+  while [ ! -e "$TEST_ROOT/$3.go" ]; do echo x >> "$TEST_ROOT/$3.ticks"; sleep 0.1; done
+  [ ! -e "$TEST_ROOT/$3.fail" ] || exit 1
+  mkdir -p "$payload"
+  echo "built $3" >> "$TEST_ROOT/log"
+fi
+case "$*" in *--build-only*) [ -n "$help" ] || exit 2; exit 0 ;; esac
+[ ! -e "$cli/install.json" ] || cp "$cli/install.json" "$TEST_ROOT/previous.json"
+printf '{"sha":"%s"}' "$3" > "$cli/install.json"
+find "$cli/installs/git" -mindepth 1 -maxdepth 1 ! -path "$payload" -exec rm -rf {} +`);
   git("init", "-q");
-  const commit = (note = "") => {
-    writeFileSync(path.join(repo, "deploy/macos/deploy.sh"), `${deployScript}\n# ${note}\n`);
-    writeFileSync(path.join(repo, "note"), note);
+  const commit = (note = "", { file = "note", script = "" } = {}) => {
+    writeFileSync(path.join(repo, "deploy/macos/deploy.sh"), `${deployScript}\n# ${script}\n`);
+    writeFileSync(path.join(repo, file), note);
     git("add", "-A");
     git("commit", "-qm", note || "first");
     return git("rev-parse", "HEAD");
@@ -54,7 +80,11 @@ echo "installed $3" >> "$TEST_ROOT/log"`);
   return {
     root, cli, commit, lines,
     touch: (name) => writeFileSync(path.join(root, name), ""),
-    output: () => readFileSync(path.join(root, "output"), "utf8"),
+    remove: (name) => rmSync(path.join(root, name)),
+    exists: (name) => existsSync(path.join(root, name)),
+    ticks: (sha) => (existsSync(path.join(root, `${sha}.ticks`)) ? readFileSync(path.join(root, `${sha}.ticks`), "utf8").length : 0),
+    restarts: () => lines().filter((line) => /^restarted|^rollback/.test(line)),
+    output: () => (existsSync(path.join(root, "output")) ? readFileSync(path.join(root, "output"), "utf8") : ""),
     start() {
       const child = spawn("bash", ["-c", 'exec bash "$0" >> "$TEST_ROOT/output" 2>&1', path.join(repo, "deploy/macos/deploy.sh")], {
         detached: true, stdio: "ignore",
@@ -62,6 +92,7 @@ echo "installed $3" >> "$TEST_ROOT/log"`);
           HOME: home, TEST_ROOT: root, PATH: `${bin}:${path.dirname(process.execPath)}:/usr/bin:/bin:/usr/sbin:/sbin`,
           PAPERCLIPAI_BIN: path.join(bin, "paperclipai"), PAPERCLIP_DEPLOY_REPO: "o/r", PAPERCLIP_DEPLOY_API_BASE: "http://127.0.0.1:1",
           PAPERCLIP_DEPLOY_BUILD_RUNNER: "off", PAPERCLIP_DEPLOY_INSTALL_RETRY_DELAY: "0", PAPERCLIP_DEPLOY_WAIT_INTERVAL: "0.2",
+          PAPERCLIP_DEPLOY_QUIET_POLL: "0.2", PAPERCLIP_DEPLOY_HEALTH_TIMEOUT: "1",
         },
       });
       started.push(child);
@@ -82,10 +113,11 @@ echo "installed $3" >> "$TEST_ROOT/log"`);
     },
     cleanup() {
       const groups = started.map((child) => child.pid);
-      const record = path.join(cli, ".deploy-worker");
-      const [pid, since] = existsSync(record) ? readFileSync(record, "utf8").split("\n") : [];
-      // Only a worker's own record names a group that this test may stop.
-      if (since && !since.endsWith(" 1970")) groups.push(Number(pid));
+      for (const record of [".deploy-worker", ".deploy-builder"].map((name) => path.join(cli, name))) {
+        const [pid, since] = existsSync(record) ? readFileSync(record, "utf8").split("\n") : [];
+        // Only a worker's own record names a group that this test may stop.
+        if (since && !since.endsWith(" 1970")) groups.push(Number(pid));
+      }
       for (const group of groups) {
         try { process.kill(-group, "SIGKILL"); } catch (error) { if (error.code !== "ESRCH") throw error; }
       }
@@ -94,31 +126,159 @@ echo "installed $3" >> "$TEST_ROOT/log"`);
   };
 }
 
-test("a new push lets the running deploy finish, then deploys only the newest revision", async () => {
+async function withDeployment(body) {
   const run = deployment();
-  try {
+  try { await body(run); } finally { run.cleanup(); }
+}
+// What gitmon does for a push: stop the script, move the checkout, start it again.
+async function push(run, gitmon, ...commit) {
+  await run.stop(gitmon);
+  const sha = run.commit(...commit);
+  return [sha, run.start()];
+}
+const has = (run, line) => () => run.lines().includes(line);
+
+test("pushes during a build become one build of the newest revision", () => withDeployment(async (run) => {
+  const first = run.commit("one");
+  let gitmon = run.start();
+  await run.until(has(run, `build ${first}`), "the first build");
+  let second, third;
+  [second, gitmon] = await push(run, gitmon, "two");
+  await run.until(() => run.output().includes("waiting for it to finish"), "the second run to wait");
+  [third, gitmon] = await push(run, gitmon, "three");
+  await delay(600);
+  assert.deepEqual(run.lines(), [`build ${first}`]);
+  for (const sha of [first, second, third]) run.touch(`${sha}.go`);
+  await run.until(has(run, `restarted ${third}`), "the last restart");
+  assert.deepEqual(run.lines().filter((line) => line.startsWith("build ")), [`build ${first}`, `build ${third}`]);
+}));
+
+test("a build that finishes before a quiet window replaces the waiting payload", () => withDeployment(async (run) => {
+  run.touch("busy");
+  const first = run.commit("one");
+  run.touch(`${first}.go`);
+  const gitmon = run.start();
+  await run.until(() => run.output().includes(`payload ${first} built; waiting`), "the first payload to wait");
+  const [second] = await push(run, gitmon, "two");
+  await run.until(has(run, `build ${second}`), "the second build to start during the wait");
+  run.touch(`${second}.go`);
+  await run.until(() => run.output().includes(`payload ${second} built; waiting`), "the second payload to wait");
+  assert.deepEqual(run.restarts(), []);
+  run.remove("busy");
+  await run.until(has(run, `restarted ${second}`), "the restart");
+  await run.until(() => run.output().includes("nothing more to deploy"), "the end");
+  assert.deepEqual(run.restarts(), [`restarted ${second}`]);
+}));
+
+test("a restart pauses the build that runs beside it, then the build goes on", () => withDeployment(async (run) => {
+  run.touch("busy");
+  run.touch("hold-restart");
+  const first = run.commit("one");
+  run.touch(`${first}.go`);
+  const gitmon = run.start();
+  await run.until(() => run.output().includes(`payload ${first} built; waiting`), "the first payload to wait");
+  const [second] = await push(run, gitmon, "two");
+  await run.until(() => run.ticks(second) > 2, "the second build to make progress");
+  run.remove("busy");
+  await run.until(() => run.exists("restarting"), "the restart to begin");
+  const during = run.ticks(second);
+  await delay(700);
+  assert.equal(run.ticks(second), during, "the build ran during the restart");
+  run.remove("hold-restart");
+  await run.until(() => run.ticks(second) > during, "the build to go on");
+  run.touch(`${second}.go`);
+  await run.until(has(run, `restarted ${second}`), "the second restart");
+  assert.deepEqual(run.restarts(), [`restarted ${first}`, `restarted ${second}`]);
+  assert.deepEqual(run.lines().filter((line) => line.startsWith("build ")), [`build ${first}`, `build ${second}`]);
+}));
+
+test("a rollback returns to the revision that ran before, not to one that never ran", () => withDeployment(async (run) => {
+  const first = run.commit("one");
+  run.touch(`${first}.go`);
+  let gitmon = run.start();
+  await run.until(() => run.output().includes("nothing more to deploy"), "the first deploy");
+  run.touch("busy");
+  let second, third;
+  [second, gitmon] = await push(run, gitmon, "two");
+  run.touch(`${second}.go`);
+  await run.until(() => run.output().includes(`payload ${second} built; waiting`), "the second payload to wait");
+  [third, gitmon] = await push(run, gitmon, "three");
+  run.touch(`${third}.sick`);
+  run.touch(`${third}.go`);
+  await run.until(() => run.output().includes(`payload ${third} built; waiting`), "the third payload to wait");
+  run.remove("busy");
+  await run.until(() => run.output().includes("ROLLED BACK"), "the rollback");
+  assert.deepEqual(run.restarts(), [`restarted ${first}`, `restarted ${third}`, "rollback", `restarted ${first}`]);
+}));
+
+test("a failed build ahead does not stop the waiting restart", () => withDeployment(async (run) => {
+  run.touch("busy");
+  const first = run.commit("one");
+  run.touch(`${first}.go`);
+  const gitmon = run.start();
+  await run.until(() => run.output().includes(`payload ${first} built; waiting`), "the first payload to wait");
+  const [second] = await push(run, gitmon, "broken");
+  run.touch(`${second}.fail`);
+  run.touch(`${second}.go`);
+  await run.until(() => run.output().includes(`${second} was not built`), "the failure");
+  run.remove("busy");
+  await run.until(has(run, `restarted ${first}`), "the restart");
+}));
+
+test("a push that ships nothing is not built while a payload waits", () => withDeployment(async (run) => {
+  run.touch("busy");
+  const first = run.commit("one");
+  run.touch(`${first}.go`);
+  const gitmon = run.start();
+  await run.until(() => run.output().includes(`payload ${first} built; waiting`), "the first payload to wait");
+  const [second] = await push(run, gitmon, "docs", { file: "AGENTS.md" });
+  await run.until(() => run.output().includes(`${second} changes nothing shipped`), "the decision");
+  run.remove("busy");
+  await run.until(has(run, `restarted ${first}`), "the restart");
+  assert.equal(run.lines().includes(`build ${second}`), false);
+}));
+
+for (const [name, setUp, change] of [
+  ["changes this script", () => {}, { script: "changed" }],
+  ["needs an installer that cannot build ahead", (run) => run.touch("old-installer"), {}],
+]) {
+  test(`a push that ${name} waits for the restart`, () => withDeployment(async (run) => {
+    setUp(run);
+    run.touch("busy");
     const first = run.commit("one");
-    let gitmon = run.start();
-    await run.until(() => run.lines().includes(`install ${first}`), "the first install");
-    await run.stop(gitmon);
-    const second = run.commit("two");
-    gitmon = run.start();
-    await run.until(() => run.output().includes("waiting for it to finish"), "the second deploy to wait");
-    await run.stop(gitmon);
-    const third = run.commit("three");
-    run.start();
-    await delay(600);
-    assert.deepEqual(run.lines(), [`install ${first}`]);
-    for (const sha of [first, second, third]) run.touch(`${sha}.go`);
-    await run.until(() => run.lines().filter((line) => line === "restarted").length === 2, "both restarts");
-    assert.deepEqual(run.lines(), [
-      `install ${first}`, `installed ${first}`, "restarted",
-      `install ${third}`, `installed ${third}`, "restarted",
-    ]);
-  } finally {
-    run.cleanup();
-  }
-});
+    run.touch(`${first}.go`);
+    const gitmon = run.start();
+    await run.until(() => run.output().includes(`payload ${first} built; waiting`), "the first payload to wait");
+    const [second] = await push(run, gitmon, "two", change);
+    run.touch(`${second}.go`);
+    await delay(1000);
+    assert.equal(run.lines().includes(`build ${second}`), false);
+    run.remove("busy");
+    await run.until(has(run, `restarted ${second}`), "the second restart");
+    assert.deepEqual(run.restarts(), [`restarted ${first}`, `restarted ${second}`]);
+  }));
+}
+
+test("stopping the worker stops its build, and a build left by a killed worker is cleared", () => withDeployment(async (run) => {
+  const pid = (name) => Number(readFileSync(path.join(run.cli, name), "utf8").split("\n")[0]);
+  const alive = (group) => { try { process.kill(-group, 0); return true; } catch { return false; } };
+  const first = run.commit("one");
+  let gitmon = run.start();
+  await run.until(() => run.ticks(first) > 0, "the first build");
+  let builder = pid(".deploy-builder");
+  process.kill(-pid(".deploy-worker"), "SIGTERM");
+  await run.until(() => !alive(builder), "the build to stop with its worker");
+
+  let second;
+  [second, gitmon] = await push(run, gitmon, "two");
+  await run.until(() => run.ticks(second) > 0, "the second build");
+  builder = pid(".deploy-builder");
+  process.kill(-builder, "SIGSTOP");
+  process.kill(-pid(".deploy-worker"), "SIGKILL");
+  const [third] = await push(run, gitmon, "three");
+  await run.until(has(run, `build ${third}`), "the third build");
+  assert.equal(alive(builder), false);
+}));
 
 test("a failing revision is not retried once a newer one is waiting", async () => {
   const run = deployment();
@@ -126,14 +286,14 @@ test("a failing revision is not retried once a newer one is waiting", async () =
     const first = run.commit("broken");
     run.touch(`${first}.fail`);
     const gitmon = run.start();
-    await run.until(() => run.lines().includes(`install ${first}`), "the first install");
+    await run.until(has(run, `build ${first}`), "the first build");
     await run.stop(gitmon);
     const second = run.commit("fixed");
     run.touch(`${second}.go`);
     run.start();
     run.touch(`${first}.go`);
-    await run.until(() => run.lines().includes("restarted"), "the restart");
-    assert.deepEqual(run.lines(), [`install ${first}`, `install ${second}`, `installed ${second}`, "restarted"]);
+    await run.until(has(run, `restarted ${second}`), "the restart");
+    assert.deepEqual(run.lines(), [`build ${first}`, `build ${second}`, `built ${second}`, "backup", `restarted ${second}`]);
   } finally {
     run.cleanup();
   }
@@ -147,7 +307,7 @@ test("a record left by a dead or unrelated process does not block a deploy", asy
       run.touch(`${sha}.go`);
       writeFileSync(path.join(run.cli, ".deploy-worker"), record);
       run.start();
-      await run.until(() => run.lines().includes("restarted"), "the restart");
+      await run.until(() => run.lines().includes(`restarted ${sha}`), "the restart");
       await run.until(() => !existsSync(path.join(run.cli, ".deploy-worker")), "the record to be removed");
     } finally {
       run.cleanup();

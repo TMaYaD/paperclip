@@ -134,7 +134,7 @@ test("fails when the pin has no readable channel", () => {
 test("runner_binary_present reports the daemon, a missing daemon, and the skipped marker", () => {
   const { root, toolchainFile } = fixture();
   const bin = path.join(root, "ph/cli/current/node_modules/@paperclipai/server/dist/vendor/paperclip-runner/bin");
-  const state = (extra = "") => runBash(root, toolchainFile, `${extra}\nif runner_binary_present; then echo present; else echo absent; fi`).stdout.trim();
+  const state = (extra = "") => runBash(root, toolchainFile, `${extra}\nif runner_binary_present "${root}/ph/cli/current"; then echo present; else echo absent; fi`).stdout.trim();
   try {
     assert.equal(state(), "absent");
     mkdirSync(path.join(bin, "darwin-x64"), { recursive: true });
@@ -159,12 +159,12 @@ test("sets up again only the payload-local runtimes that the previous payload ha
     writeFileSync(cli, `#!/bin/sh\necho "$*" >> "${root}/calls"\n`);
     chmodSync(cli, 0o755);
     const result = runBash(root, toolchainFile, `
-PAPERCLIPAI="${cli}"
-restore_runtimes "$(payload_runtimes "${root}/bare")" "${root}/bare"
-restore_runtimes "$(payload_runtimes "${root}/old")" "${root}/old"
+payload_cli() { "${cli}" "$@"; }
+restore_runtimes "$(payload_runtimes "${root}/bare")" "${root}/bare" "${root}/new"
+restore_runtimes "$(payload_runtimes "${root}/old")" "${root}/old" "${root}/new"
 `);
     assert.equal(result.status, 0, result.stderr);
-    assert.equal(readFileSync(path.join(root, "calls"), "utf8"), "runtime setup pi\n");
+    assert.equal(readFileSync(path.join(root, "calls"), "utf8"), `${root}/new runtime setup pi\n`);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -174,9 +174,9 @@ test("a failed runtime setup warns, tries the next runtime and does not stop the
   const { root, toolchainFile } = fixture();
   const cli = path.join(root, "paperclipai");
   try {
-    writeFileSync(cli, '#!/bin/sh\n[ "$3" != pi ]\n');
+    writeFileSync(cli, '#!/bin/sh\n[ "$4" != pi ]\n');
     chmodSync(cli, 0o755);
-    const result = runBash(root, toolchainFile, `PAPERCLIPAI="${cli}"\nrestore_runtimes "pi\nkimi" ""\necho continued`);
+    const result = runBash(root, toolchainFile, `payload_cli() { "${cli}" "$@"; }\nrestore_runtimes "pi\nkimi" "" "${root}/new"\necho continued`);
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /warning: pi runtime setup failed/);
     assert.match(result.stdout, /kimi runtime ready/);
@@ -192,9 +192,9 @@ function reuse({ oldRuntime, setup }) {
   const { root, toolchainFile } = fixture();
   const assets = "node_modules/@paperclipai/server/dist/vendor/paperclip-runner/provider-assets/pi";
   const old = path.join(root, "old", assets, "darwin-x64");
-  const fresh = path.join(root, "ph/cli/current", assets, "darwin-x64");
+  const fresh = path.join(root, "new", assets, "darwin-x64");
   const cli = path.join(root, "paperclipai");
-  mkdirSync(path.join(root, "ph/cli/current"), { recursive: true });
+  mkdirSync(path.join(root, "new"));
   if (oldRuntime) {
     mkdirSync(old, { recursive: true });
     writeFileSync(path.join(old, "runtime.js"), oldRuntime);
@@ -213,7 +213,7 @@ else
 fi
 `);
   chmodSync(cli, 0o755);
-  const result = runBash(root, toolchainFile, `PAPERCLIPAI="${cli}"\nrestore_runtimes pi "${root}/old"\necho continued`);
+  const result = runBash(root, toolchainFile, `payload_cli() { "${cli}" "$@"; }\nrestore_runtimes pi "${root}/old" "${root}/new"\necho continued`);
   const calls = readFileSync(path.join(root, "calls"), "utf8").trim().split("\n");
   return { root, old, fresh, result, calls };
 }
@@ -270,12 +270,18 @@ test("installs the runtime when the previous payload is gone", () => {
   }
 });
 
-test("the deploy reads the old payload before installing and restores before restarting", () => {
-  const read = deployScript.indexOf("runtimes=$(payload_runtimes");
-  const install = deployScript.indexOf('until "$PAPERCLIPAI" install');
-  const restore = deployScript.indexOf('restore_runtimes "$runtimes" "$old_payload"');
-  const restart = deployScript.lastIndexOf('log "restarting $DAEMON_LABEL"');
-  assert.ok(read > 0 && read < install && install < restore && restore < restart);
+test("runs a payload's own CLI with the managed command's Node", () => {
+  const { root, toolchainFile } = fixture();
+  const entry = path.join(root, "new/node_modules/paperclipai/dist/index.js");
+  try {
+    mkdirSync(path.dirname(entry), { recursive: true });
+    writeFileSync(entry, "console.log(process.execPath, process.argv.slice(2).join(' '))");
+    writeFileSync(path.join(root, "shim"), `#!/bin/sh\nset -eu\nexec '${process.execPath}' '/elsewhere/index.js' "$@"\n`);
+    const result = runBash(root, toolchainFile, `PAPERCLIPAI="${root}/shim"\npayload_cli "${root}/new" runtime setup pi`);
+    assert.equal(result.stdout, `${process.execPath} runtime setup pi\n`, result.stderr);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 // A repository whose first commit is installed, plus a stand-in for /api/health.
@@ -369,11 +375,6 @@ test("deploys when the installed payload is not running or its revision is unkno
   assert.equal(decision(files, { running: "" }), "deploy");
   assert.equal(decision(files, {}, "e".repeat(40)), "deploy");
   assert.equal(decision(files, {}, ""), "deploy");
-});
-
-test("the deploy checks for shipped changes before the backup", () => {
-  const check = deployScript.indexOf('payload_unaffected "$current_sha" "$target_sha"');
-  assert.ok(check > 0 && check < deployScript.indexOf('log "database backup"'));
 });
 
 // Dumps by minutes since they started and, for one still being written, since its last write.

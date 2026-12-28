@@ -39,8 +39,9 @@ authentication separately.
 ## Deployment behavior
 
 gitmon monitors the selected branch. On an update, `deploy.sh` compares the
-checkout revision with the installed payload, makes sure of a recent database backup,
-installs the revision, waits for a quiet period, and restarts the application.
+checkout revision with the installed payload, builds the revision, makes sure of a
+recent database backup, waits for a quiet period, switches to the new payload, and
+restarts the application.
 It checks `/api/health` and restores the previous payload if startup fails.
 Payload rollback does not undo database migrations.
 
@@ -65,10 +66,27 @@ plist supplies them from the private JSON. Other settings include
 ### Pushes during a deploy
 
 gitmon stops `deploy.sh` on every push, but a deploy that has started keeps running
-until it ends, including its restart. The next run waits for it and then deploys the
-newest revision, so revisions in between are skipped. A failed install is not
-retried when a newer revision is waiting. Stopping gitmon does not stop a running
-deploy either. To stop one, end its process group:
+until it ends, including its restart. It follows the checkout, one build at a time:
+
+- **During a build:** the build finishes. Everything pushed meanwhile then becomes one
+  build of the newest revision.
+- **While a payload waits for a quiet period:** the newest revision builds at once. If
+  it is ready first, it replaces the waiting payload, so the service restarts once. If
+  the quiet period comes first, the build is paused, the service restarts on the
+  waiting payload, and the build continues after the health check. The wait limit
+  counts from the first waiting payload.
+
+A build does not change the active install, the database or the service.
+`deploy.sh` switches the payload just before the restart, so a rollback always returns
+to the revision that ran before. A failed install is not retried when a newer revision
+is waiting.
+
+A push waits for the restart in three cases: it changes
+`deploy.sh`, `PAPERCLIP_DEPLOY_BUILD_WHEN` is `idle`, or the installed CLI does not have
+`install --build-only` yet.
+
+Stopping gitmon does not stop a running deploy. To stop one and its build, end its
+process group:
 
 ```sh
 kill -TERM -- "-$(head -1 ~/.paperclip/cli/.deploy-worker)"

@@ -159,6 +159,10 @@ Git-ref installs resolve the requested ref to an exact commit before building.
 Review and trust the repository and ref: installing a git ref executes that
 revision's package installation and release build scripts on your machine.
 
+Add `--build-only` to build a ref without switching to it. The active install does not
+change. Installing the same commit later activates the finished build in seconds. If
+another version is installed first, the unused build is removed.
+
 Bundled packages are built in the source workspace before their compiled files
 are staged for packing. Staged manifests omit `prepack`, `prepare`, and `postpack`
 hooks so packing cannot rebuild outside that workspace. Runtime installation

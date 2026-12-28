@@ -284,7 +284,7 @@ previous payloads for rollback.
 paperclipai install
 paperclipai install --canary
 paperclipai install --version <version>
-paperclipai install --ref <branch|tag|sha> [--repo owner/repo]
+paperclipai install --ref <branch|tag|sha> [--repo owner/repo] [--build-only]
 paperclipai update
 paperclipai update --latest|--canary|--version <version>
 paperclipai update --rollback
