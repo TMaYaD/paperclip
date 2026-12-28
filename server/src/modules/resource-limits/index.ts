@@ -8,7 +8,7 @@ export type { ResourceWaitPlace, QueueEntryRow } from "./adapters/postgres.js";
 export { contendedPrioritisers, readResourceQueue, orderResourceQueue } from "./adapters/postgres.js";
 // The claim gate and its companions run inside the caller's transaction.
 export {
-  ResourceSlotsFull, assertResourceSlotsFree, recordResourceWait, runHoldsResourceSlot, resourceWaitPlaces,
+  ResourceSlotsFull, assertResourceSlotsFree, leaveResourceWaits, recordResourceWait, runHoldsResourceSlot, resourceWaitPlaces,
 } from "./adapters/postgres.js";
 
 /**

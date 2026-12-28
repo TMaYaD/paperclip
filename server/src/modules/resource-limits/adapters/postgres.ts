@@ -1,6 +1,7 @@
 import { agents, heartbeatRuns, issues, resourceLimits, resourceSlotClaims, type Db } from "@paperclipai/db";
 import { and, asc, eq, inArray, isNull, ne, notInArray, sql } from "drizzle-orm";
 import { maxConcurrentRunsSql } from "../../../services/heartbeat/timer-policy.js";
+import { retryTransientLockContention } from "../../../services/transient-lock-contention.js";
 import {
   decideAdmission, orderWaiters, requiredResourceKeys, taskPriorityRank, type QueueWaiter,
 } from "../domain/admission.js";
@@ -12,6 +13,18 @@ const NOT_READY_AGENT_STATUSES = ["paused", "terminated", "pending_approval"];
 
 function assertTransaction(tx: Db) {
   if (!("nestedIndex" in tx)) throw new Error("Resource slot admission requires a database transaction");
+}
+
+/**
+ * Every write to `resource_slot_claims` first locks the resources it touches,
+ * in ascending ID order. The writers of one queue then take turns, so they
+ * cannot deadlock over the order in which they reach its rows. A transaction
+ * that also locks a run locks the run before the resources, as a claim does.
+ */
+async function lockResources(tx: Db, resourceIds: string[]) {
+  if (resourceIds.length === 0) return;
+  await tx.select({ id: resourceLimits.id }).from(resourceLimits).where(inArray(resourceLimits.id, resourceIds))
+    .orderBy(asc(resourceLimits.id)).for("no key update");
 }
 
 export type ClaimingRun = Pick<typeof heartbeatRuns.$inferSelect, "id" | "companyId" | "agentId" | "issueId" | "contextSnapshot">;
@@ -139,14 +152,32 @@ export async function assertResourceSlotsFree(tx: Db, run: ClaimingRun, now: Dat
  */
 export async function recordResourceWait(tx: Db, input: { companyId: string; runId: string; resourceIds: string[] }) {
   assertTransaction(tx);
-  const left = await tx.delete(claims).where(and(eq(claims.runId, input.runId), eq(claims.state, "waiting"),
-    input.resourceIds.length > 0 ? notInArray(claims.resourceId, input.resourceIds) : undefined))
+  // The insert below needs this lock for its foreign key. Taken after the
+  // resources, it could deadlock with a claim of the same run.
+  await tx.select({ id: heartbeatRuns.id }).from(heartbeatRuns).where(eq(heartbeatRuns.id, input.runId)).for("key share");
+  const leaving = (await tx.select({ resourceId: claims.resourceId }).from(claims)
+    .where(and(eq(claims.runId, input.runId), eq(claims.state, "waiting"),
+      input.resourceIds.length > 0 ? notInArray(claims.resourceId, input.resourceIds) : undefined))).map(row => row.resourceId);
+  await lockResources(tx, [...input.resourceIds, ...leaving]);
+  const left = leaving.length === 0 ? [] : await tx.delete(claims)
+    .where(and(eq(claims.runId, input.runId), eq(claims.state, "waiting"), inArray(claims.resourceId, leaving)))
     .returning({ resourceId: claims.resourceId });
   const joined = input.resourceIds.length === 0 ? [] : await tx.insert(claims)
     .values(input.resourceIds.map(resourceId => ({ companyId: input.companyId, resourceId, runId: input.runId, state: "waiting" })))
     .onConflictDoNothing({ target: [claims.resourceId, claims.runId] })
     .returning({ resourceId: claims.resourceId });
   return { joinedResourceIds: joined.map(row => row.resourceId), leftResourceIds: left.map(row => row.resourceId) };
+}
+
+/** Takes the runs out of every queue they wait in. */
+export async function leaveResourceWaits(tx: Db, input: { companyId: string; runIds: string[] }) {
+  assertTransaction(tx);
+  if (input.runIds.length === 0) return;
+  const waiting = and(eq(claims.companyId, input.companyId), inArray(claims.runId, input.runIds), eq(claims.state, "waiting"));
+  const resourceIds = (await tx.selectDistinct({ resourceId: claims.resourceId }).from(claims).where(waiting)).map(row => row.resourceId);
+  if (resourceIds.length === 0) return;
+  await lockResources(tx, resourceIds);
+  await tx.delete(claims).where(and(waiting, inArray(claims.resourceId, resourceIds)));
 }
 
 /** Whether the run has a `held` row, read before the run leaves `running`. */
@@ -313,11 +344,12 @@ export async function readResourceQueue(db: Db, companyId: string, key: string) 
  * Stores the prioritiser's order: the listed waiting runs get rank 0, 1, 2 …
  * and every other waiting run returns to the default order. `beforeWrite` runs
  * in the transaction, before the write, when a slot is free (the new head may
- * be able to start).
+ * be able to start). It runs again when the database cancels the transaction
+ * for lock contention and the save is repeated.
  */
 export async function orderResourceQueue(db: Db, input: { companyId: string; key: string; runIds: string[] },
   beforeWrite: (tx: Db, effect: { slotFree: boolean }) => Promise<void>) {
-  return db.transaction(async (transaction) => {
+  return retryTransientLockContention(() => db.transaction(async (transaction) => {
     const tx = transaction as unknown as Db;
     const [resource] = await tx.select().from(resourceLimits)
       .where(and(eq(resourceLimits.companyId, input.companyId), eq(resourceLimits.key, input.key))).for("no key update");
@@ -327,9 +359,10 @@ export async function orderResourceQueue(db: Db, input: { companyId: string; key
     const skipped = [...new Set(input.runIds)].filter(runId => !waiting.has(runId));
     const held = (await heldCounts(tx, [resource.id])).get(resource.id) ?? 0;
     await beforeWrite(tx, { slotFree: held < resource.slots });
-    await tx.update(claims).set({ rank: null }).where(and(eq(claims.resourceId, resource.id), eq(claims.state, "waiting")));
-    for (const [index, runId] of ranked.entries())
-      await tx.update(claims).set({ rank: index }).where(and(eq(claims.resourceId, resource.id), eq(claims.runId, runId)));
+    // One statement for the whole queue: the place in the list, or null for a run that is not in it.
+    const rank = ranked.length === 0 ? sql`null`
+      : sql`array_position(array[${sql.join(ranked.map(runId => sql`${runId}`), sql`, `)}]::uuid[], ${claims.runId}) - 1`;
+    await tx.update(claims).set({ rank }).where(and(eq(claims.resourceId, resource.id), eq(claims.state, "waiting")));
     return { resource, ranked, skipped };
-  });
+  }));
 }
