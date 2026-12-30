@@ -93,7 +93,8 @@ export function buildExecutionPolicy(input: {
   }
 
   if (stages.length === 0 && !monitor && !existingPolicy?.authorizationPolicy
-    && !existingPolicy?.reviewPreset && existingPolicy?.maxReviewRounds == null) return null;
+    && !existingPolicy?.reviewPreset && existingPolicy?.maxReviewRounds == null
+    && !existingPolicy?.resources?.length) return null;
 
   return {
     ...input.existingPolicy,
@@ -102,4 +103,11 @@ export function buildExecutionPolicy(input: {
     stages,
     ...(monitor ? { monitor } : {}),
   };
+}
+
+/** The policy with these resource keys and every other field kept. The server clears a policy left without settings. */
+export function withPolicyResources(existingPolicy: IssueExecutionPolicy | null | undefined, resources: string[]): IssueExecutionPolicy {
+  const parsed = readExecutionPolicy(existingPolicy);
+  if (!parsed.success) throw new Error("Execution policy is unavailable");
+  return { ...existingPolicy, mode: parsed.data?.mode ?? "normal", commentRequired: true, stages: existingPolicy?.stages ?? [], resources };
 }

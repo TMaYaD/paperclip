@@ -169,6 +169,11 @@ describe("buildExecutionPolicy", () => {
       .toEqual({ mode: "normal", commentRequired: true, stages: [], maxReviewRounds: 4 });
   });
 
+  it("keeps the task's resources when the last reviewer is removed", () => {
+    const existingPolicy: IssueExecutionPolicy = { mode: "normal", commentRequired: true, stages: [], resources: ["builder"] };
+    expect(buildExecutionPolicy({ existingPolicy, reviewerValues: [], approverValues: [] })).toEqual(existingPolicy);
+  });
+
   it("still clears a policy with no participants, monitor, or other settings", () => {
     expect(buildExecutionPolicy({
       existingPolicy: { mode: "normal", commentRequired: true, stages: [] },
