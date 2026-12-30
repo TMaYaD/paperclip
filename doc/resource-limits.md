@@ -125,7 +125,12 @@ Limits, Concurrency (`/limits/concurrency`) lists each
 resource with its slots in use and the runs that wait. The board adds, edits
 and archives a resource there, chooses the agent that sets the queue order, and
 moves a waiting run up or down. An agent's run policy has a "Resources" field
-that takes resource keys separated by commas. A queued run that waits for a
+that takes resource keys separated by commas. A task's properties panel has a
+"Resources" row that adds or removes the task's own resources; resources from the
+agent's run policy are not shown there. The row is hidden when the company has no
+resource limits. Removing a resource does not stop the task: a waiting run can
+start without that slot at the next dispatch, and keeps its place in the queue
+view until then. A queued run that waits for a
 resource shows "Waiting for <name>" with its place in line.
 
 ## Known limits

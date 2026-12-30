@@ -128,6 +128,7 @@ import {
   toDateTimeLocalValue,
 } from "./helpers";
 import { PropertyPicker } from "./property-picker";
+import { IssueResourcesRow } from "./resources-row";
 import { PropertyChip, PropertyRow, PropertySection } from "./primitives";
 import { IssueContextUsageRow } from "./context-usage-row";
 import {
@@ -2744,6 +2745,7 @@ export function IssueProperties({
           )}
         </PropertyPicker>
         {nextRunnableExecutionStage === "approval" && approverValues.length > 0 ? runExecutionButton("approval") : null}
+        <IssueResourcesRow issue={issue} inline={inline} onUpdate={onUpdate} />
         </>)}
 
         {currentExecutionLabel && (
